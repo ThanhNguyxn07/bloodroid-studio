@@ -476,7 +476,12 @@ pub fn load(w: &mut deps_data.World, ps: &mut Poms, c: usize) -> bool {
     let state = chain(w, ps, group, name, version, &mut docs);
     if state == WAIT() { return false; }
     if state != 0 {
-        if docs.len() == 0 { deps_data.component_error(w, c, "not found in Google Maven or Maven Central"); }
+        if docs.len() == 0 {
+            let dir = deps_fetch.rel_dir(w, group, name, version);
+            let file = deps_fetch.file_name(w, name, version, ".pom");
+            if deps_fetch.have(w, dir, file) == 1 { deps_data.component_error(w, c, "invalid POM"); }
+            else { deps_data.component_error(w, c, "not found in Google Maven or Maven Central"); }
+        }
         else { deps_data.component_error(w, c, "parent POM is missing or invalid"); }
         return true;
     }
@@ -484,6 +489,13 @@ pub fn load(w: &mut deps_data.World, ps: &mut Poms, c: usize) -> bool {
     if ready == WAIT() { return false; }
     if ready != 0 { deps_data.component_error(w, c, "imported BOM is missing or invalid"); return true; }
     let first = docs[0];
+    // A POM that describes another library is damaged or misplaced.
+    let named_group = expand(w, ps, &docs, own_group(ps, first));
+    let named_version = expand(w, ps, &docs, own_version(ps, first));
+    if ps.da[first] != name || named_group != group || named_version != version {
+        deps_data.component_error(w, c, "POM coordinate mismatch");
+        return true;
+    }
     let runtime = deps_data.id(w, "runtime");
     let compile = deps_data.id(w, "compile");
     let yes = deps_data.id(w, "true");
@@ -493,6 +505,10 @@ pub fn load(w: &mut deps_data.World, ps: &mut Poms, c: usize) -> bool {
         let g = if ps.drg[first] != 0 { ps.drg[first] } else { group };
         let a = if ps.dra[first] != 0 { ps.dra[first] } else { name };
         let v = if ps.drv[first] != 0 { ps.drv[first] } else { version };
+        if g == group && a == name && v == version {
+            deps_data.component_error(w, c, "POM relocates the library to itself");
+            return true;
+        }
         deps_data.row(w, g, a, v, 0, 7, 0);
         w.crow_end[c] = w.rg.len();
         w.cplat[c] = w.rg.len();

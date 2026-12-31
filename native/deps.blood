@@ -303,7 +303,7 @@ fn local_jars() -> &str {
         return fallback("unreadable local library directory");
     }
     let names = sys.list(dir);
-    if names.len() > 32 { return fallback("too many local libraries"); }
+    if names.len() > 1024 { return fallback("too many local libraries"); }
     let mut i: usize = 0;
     while i < names.len() {
         let path = sys.join(dir,names[i]);

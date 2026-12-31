@@ -334,6 +334,15 @@ pub fn resolve(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -
         }
         if !again { break; }
     }
+    // A requested library with no version anywhere is an error, not a gap.
+    let mut m: usize = 0;
+    while m < g.seen.len() {
+        if g.seen[m] != 0 && g.sel[m] == 0 {
+            deps_data.fail(w, "no version for ", json.cat(deps_pool.text(w.mg[m]), ":", deps_pool.text(w.mn[m])));
+            return false;
+        }
+        m += 1;
+    }
     // Every selected library must have been understood.
     let mut i: usize = 0;
     while i < g.order.len() {
