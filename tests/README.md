@@ -12,6 +12,7 @@ Build the Blood workers from the repository root first. Run `npm test` for the N
 | Workspace boundaries, revision conflicts, project changes and independent sessions | `workspace.test.cjs`, `workspace-ui.test.cjs`, `session-boundary.test.cjs`, `electron.test.cjs` |
 | Welcome, USB, guest controls, setup, cancellation, review and retry | `onboarding.test.cjs`, `native-setup.test.cjs`, `terms.test.cjs`, `sdk-paths.test.cjs`, `../native/tools.test.cjs` |
 | Java and Kotlin templates, explicit build trust, signing, caching, failures and dependency handling | `native-deploy.test.cjs`, `native-setup.test.cjs`, `deps.test.cjs`, `../native/builder.test.cjs` |
+| Dependency graphs: versions, platforms, exclusions, module metadata, catalogs, Android libraries, pre-dexing | `deps-graph.test.cjs`, `../native/deps_tests.blood` |
 | Device selection, screen input, PID filtering, AVDs, debugger breakpoints and cleanup | `native-device.test.cjs`, `native-deploy.test.cjs` |
 | Packaged launch, preload isolation, actual editor to disk, import and build | `acceptance.cjs`, `electron-smoke.cjs`, `installer.test.cjs` |
 

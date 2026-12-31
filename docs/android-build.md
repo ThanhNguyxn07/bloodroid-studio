@@ -13,7 +13,7 @@ before installing Android SDK components.
 
 Only build projects you trust. A Gradle build can execute project code and
 download dependencies. A direct build with declared Maven dependencies may
-contact Maven Central. After a successful build, Studio can deploy the signed
+contact Google Maven and Maven Central. After a successful build, Studio can deploy the signed
 APK from `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## How Studio chooses a build

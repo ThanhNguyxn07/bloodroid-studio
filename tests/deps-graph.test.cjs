@@ -474,6 +474,62 @@ test('an AAR must not leave a link in the cache', t => {
   assert.deepEqual(fs.readdirSync(path.join(data, 'aar-v1')), [])
 })
 
+test('writes one signature index per library JAR, shared by content', t => {
+  const { put, pom, graph, impl, home, data } = fixture(t)
+  const source = path.join(home, 'src/com/example/Box.java')
+  fs.mkdirSync(path.dirname(source), { recursive: true })
+  fs.writeFileSync(source, `package com.example;
+    public class Box<T extends Comparable<T>> implements Runnable {
+      public static final long LIMIT = 1L << 40; protected java.util.List<T> items; private int hidden; double weight;
+      public Box(T first) {} public <R> R map(java.util.function.Function<T, R> f) { return null; }
+      public void run() {} private void secret() {} void local() {}
+      public interface Listener { void changed(String name); }
+    }
+    class Quiet { public void unseen() {} }`)
+  const out = path.join(home, 'classes')
+  execFileSync('javac', ['-d', out, '--release', '8', '-proc:none', source], { stdio: 'pipe' })
+  const jar = path.join(home, 'box.jar')
+  execFileSync('jar', ['--create', '--file', jar, '-C', out, '.'])
+  const bytes = fs.readFileSync(jar)
+  pom('t:box:1')
+  put('t:box:1', '.jar', bytes)
+  pom('t:empty:1')
+  pom('t:widget:1', ['t:box:1', 't:empty:1'], '<packaging>aar</packaging>')
+  const aar = archive(home, 'widget.aar', { 'classes.jar': bytes, 'AndroidManifest.xml': '<manifest/>' })
+  put('t:widget:1', '.aar', aar)
+  const r = graph({ ':app': [impl('t:widget:1')] }, { signatures: true })
+  assert.equal(r.ok, true, r.error)
+  const store = path.join(data, 'sig-v1')
+  assert.deepEqual(r.signatures.map(e => e.index), [path.join(store, sha(aar) + '-0.sig'), path.join(store, sha(bytes) + '.sig')])
+  assert.deepEqual(r.signatures.map(e => e.jar), r.runtime.slice(0, 2))
+  const text = fs.readFileSync(r.signatures[1].index, 'utf8')
+  assert.equal(text, fs.readFileSync(r.signatures[0].index, 'utf8'))
+  const lines = text.split('\n').slice(0, -1)
+  assert.equal(lines[0], 'bloodroid-signatures 1')
+  for (const line of [
+    'C\t1537\tcom/example/Box$Listener\tjava/lang/Object\t\t',
+    'M\t1025\tchanged\t(Ljava/lang/String;)V\t',
+    'C\t33\tcom/example/Box\tjava/lang/Object\tjava/lang/Runnable\t<T::Ljava/lang/Comparable<TT;>;>Ljava/lang/Object;Ljava/lang/Runnable;',
+    'F\t25\tLIMIT\tJ\t', 'F\t4\titems\tLjava/util/List;\tLjava/util/List<TT;>;',
+    'M\t1\t<init>\t(Ljava/lang/Comparable;)V\t(TT;)V',
+    'M\t1\tmap\t(Ljava/util/function/Function;)Ljava/lang/Object;\t<R:Ljava/lang/Object;>(Ljava/util/function/Function<TT;TR;>;)TR;',
+    'M\t1\trun\t()V\t']) assert.ok(lines.includes(line), line + '\n' + text)
+  assert.doesNotMatch(text, /hidden|secret|weight|local|Quiet|unseen/)
+  assert.equal(lines.length, 9)
+  // Built once: the second resolution leaves the files alone.
+  const stamp = r.signatures.map(e => fs.statSync(e.index).ino)
+  const again = graph({ ':app': [impl('t:widget:1')] }, { signatures: true })
+  assert.deepEqual(again.signatures, r.signatures)
+  assert.deepEqual(again.signatures.map(e => fs.statSync(e.index).ino), stamp)
+  assert.deepEqual(fs.readdirSync(store).filter(name => !name.endsWith('.sig')), [])
+  // Not a class archive: no index, and the build still resolves.
+  put('t:box:1', '.jar', 'not a zip')
+  const damaged = graph({ ':app': [impl('t:box:1')] }, { signatures: true })
+  assert.equal(damaged.ok, true, damaged.error)
+  assert.deepEqual(damaged.signatures, [])
+  assert.equal(graph({ ':app': [impl('t:empty:1')] }).signatures, undefined)
+})
+
 test('dexes each library once and reuses it by content', { skip: process.env.BS_DEPS_D8 !== '1' }, t => {
   const { put, pom, graph, impl, home, data } = fixture(t)
   const source = path.join(home, 'src/com/example/Greeter.java')
@@ -525,6 +581,13 @@ test('real Google Maven and Maven Central graph, then offline and byte-identical
     for (const c of online.components.filter(c => c.file)) {
       assert.equal(sha(fs.readFileSync(c.file)), c.sha256, c.id)
     }
+    // Kotlin metadata travels with the class it describes.
+    const signed = graph(modules, { signatures: true })
+    const stdlib = signed.signatures.find(e => /kotlin-stdlib-1\.9\.10\.jar$/.test(e.jar))
+    const index = fs.readFileSync(stdlib.index, 'utf8')
+    assert.match(index, /^C\t\d+\tkotlin\/collections\/CollectionsKt\t.*\nK\tmv\t1\t9\t0\nK\tk\t4\n/m)
+    assert.match(index, /^K\td1\t.+\nK\td2\t/m)
+    assert.ok(signed.runtime.every(jar => signed.signatures.some(e => e.jar === jar)))
     env.BS_DEPS_OFFLINE = '1'
     const offline = graph(modules)
     assert.deepEqual(offline.components, online.components)

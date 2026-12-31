@@ -13,6 +13,7 @@ mod deps_catalog;
 mod deps_model;
 mod deps_aar;
 mod deps_dex;
+mod deps_sig;
 
 bridge "C" Directory {
     fn faccessat(fd: i32, path: *const u8, mode: i32, flags: i32) -> i32;
@@ -470,7 +471,7 @@ struct Answer {
 
 // Write the nodes of one graph that an earlier graph has not written.
 fn nodes(w: &mut deps_data.World, g: &mut deps_graph.Graph, a: &mut Answer, components: &mut deps_pool.Map,
-         projects: &mut deps_pool.Map, unpacked: &mut deps_aar.Aars, dexed: &mut deps_dex.Dex) {
+         projects: &mut deps_pool.Map, unpacked: &mut deps_aar.Aars, dexed: &mut deps_dex.Dex, signed: &mut deps_sig.Sigs) {
     let mut i: usize = 0;
     while i < g.order.len() {
         let node = g.order[i];
@@ -523,6 +524,7 @@ fn nodes(w: &mut deps_data.World, g: &mut deps_graph.Graph, a: &mut Answer, comp
             if w.ckind[c] == 1 {
                 inside.push(file);
                 if (bits & 1) != 0 { deps_dex.add(dexed,file,digest); }
+                deps_sig.add(signed,file,digest);
             } else if a.unpack {
                 let dir = deps_aar.dir(unpacked,w,c);
                 deps_aar.jars(dir,&mut inside);
@@ -540,6 +542,7 @@ fn nodes(w: &mut deps_data.World, g: &mut deps_graph.Graph, a: &mut Answer, comp
                     if j > 0 { mem.push(&mut a.out,44); }
                     text(&mut a.out,inside[j]);
                     if (bits & 1) != 0 { deps_dex.add(dexed,inside[j],json.cat(digest,"-",int_to_string(j as i32))); }
+                    deps_sig.add(signed,inside[j],json.cat(digest,"-",int_to_string(j as i32)));
                     j += 1;
                 }
                 mem.put(&mut a.out,"]}");
@@ -594,6 +597,7 @@ fn graph(request: &str) -> &str {
     let verified = sys.now_ms();
     let mut unpacked = deps_aar.aars();
     let mut dexed = deps_dex.dex();
+    let mut signed = deps_sig.sigs();
     if fetch && options.unpack {
         if !deps_aar.unpack(&mut w,&mut runtime,&mut unpacked) || !deps_aar.unpack(&mut w,&mut compile,&mut unpacked) {
             return refused(&mut w);
@@ -607,8 +611,8 @@ fn graph(request: &str) -> &str {
     let mut a = Answer { out: mem.new(262144), runtime: mem.new(65536), compile: mem.new(65536),
         projects: mem.new(4096), count: 0, fetch: fetch, unpack: options.unpack };
     mem.put(&mut a.out,"{\"ok\":true,\"components\":[");
-    nodes(&mut w,&mut runtime,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed);
-    nodes(&mut w,&mut compile,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed);
+    nodes(&mut w,&mut runtime,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed,&mut signed);
+    nodes(&mut w,&mut compile,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed,&mut signed);
     mem.put(&mut a.out,"],\n\"projects\":[");
     mem.copy(&mut a.out,a.projects.p,a.projects.len);
     mem.put(&mut a.out,"],\n\"runtime\":[");
@@ -633,6 +637,27 @@ fn graph(request: &str) -> &str {
         }
         mem.put(&mut a.out,"]");
     }
+    let dexed_at = sys.now_ms();
+    if options.signatures && fetch {
+        if !deps_sig.run(&mut w,&mut signed) { return refused(&mut w); }
+        mem.put(&mut a.out,",\n\"signatures\":[");
+        let mut d: usize = 0;
+        let mut first = true;
+        while d < signed.jars.len() {
+            if str_len(signed.outs[d]) > 0 {
+                if !first { mem.push(&mut a.out,44); }
+                first = false;
+                mem.put(&mut a.out,"\n{\"jar\":");
+                text(&mut a.out,signed.jars[d]);
+                mem.put(&mut a.out,",\"index\":");
+                text(&mut a.out,signed.outs[d]);
+                mem.put(&mut a.out,"}");
+            }
+            d += 1;
+        }
+        mem.put(&mut a.out,"]");
+    }
+    let signing = sys.now_ms() - dexed_at;
     mem.put(&mut a.out,",\n\"stats\":{\"components\":");
     mem.number(&mut a.out,a.count);
     mem.put(&mut a.out,",\"downloaded\":");
@@ -649,6 +674,8 @@ fn graph(request: &str) -> &str {
     mem.number(&mut a.out,(unpacking - verified) as usize);
     mem.put(&mut a.out,",\"dexMs\":");
     mem.number(&mut a.out,dexing as usize);
+    mem.put(&mut a.out,",\"signatureMs\":");
+    mem.number(&mut a.out,signing as usize);
     mem.put(&mut a.out,",\"ms\":");
     mem.number(&mut a.out,(sys.now_ms() - start) as usize);
     mem.put(&mut a.out,",\"peakRssMiB\":");

@@ -61,7 +61,12 @@ fn reap(j: &mut Jobs) {
 }
 
 // Returns the job index. A child that cannot start reports status 127.
-pub fn start(j: &mut Jobs, args: &Vec<&str>, dir: &str, out: &str) -> usize {
+pub fn start(j: &mut Jobs, args: &Vec<&str>, dir: &str, out: &str) -> usize { launch(j, args, dir, out, true) }
+
+// Standard output alone goes to `out`. Messages are dropped.
+pub fn stream(j: &mut Jobs, args: &Vec<&str>, dir: &str, out: &str) -> usize { launch(j, args, dir, out, false) }
+
+fn launch(j: &mut Jobs, args: &Vec<&str>, dir: &str, out: &str, messages: bool) -> usize {
     while j.live >= j.limit { reap(j); }
     let index = j.pids.len();
     // O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW
@@ -69,7 +74,7 @@ pub fn start(j: &mut Jobs, args: &Vec<&str>, dir: &str, out: &str) -> usize {
     let fd = ProcOS.open(sys.c(out), flags, 384);
     let input = ProcOS.open(sys.c("/dev/null"), 0, 0);
     let mut pid: i32 = -1;
-    if fd >= 0 && input >= 0 && sys.now_ms() < j.deadline { pid = sys.job(args, dir, input, fd, fd); }
+    if fd >= 0 && input >= 0 && sys.now_ms() < j.deadline { pid = sys.job(args, dir, input, fd, if messages { fd } else { input }); }
     if fd >= 0 { ProcOS.close(fd); }
     if input >= 0 { ProcOS.close(input); }
     if pid > 0 {
