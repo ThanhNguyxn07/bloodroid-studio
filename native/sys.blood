@@ -515,3 +515,9 @@ pub fn unlock(fd: i32) {
 pub fn launch(args: &Vec<&str>, dir: &str, input: i32, stdout: i32, stderr: i32) -> i32 {
     launch_fds(args,dir,input,stdout,stderr,true)
 }
+
+// Start a job with caller-owned descriptors that stays in the caller's
+// session when Studio owns it, so a cancelled request also ends the job.
+pub fn job(args: &Vec<&str>, dir: &str, input: i32, stdout: i32, stderr: i32) -> i32 {
+    launch_fds(args,dir,input,stdout,stderr,str_len(env("BS_SESSION")) == 0)
+}

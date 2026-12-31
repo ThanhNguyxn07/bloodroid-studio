@@ -1,25 +1,42 @@
 mod sys;
 mod json;
+mod mem;
+mod deps_pool;
+mod deps_version;
+mod deps_proc;
+mod deps_data;
+mod deps_fetch;
+mod deps_pom;
+mod deps_module;
+mod deps_graph;
+mod deps_catalog;
+mod deps_model;
 
 bridge "C" Directory {
     fn faccessat(fd: i32, path: *const u8, mode: i32, flags: i32) -> i32;
 }
 
-// Internal helper for the trusted, generated single-app build. The builder
-// checks the script prefix and settings. Never evaluate project or POM code.
+// Dependency helper for trusted builds. It never evaluates project, POM or
+// module metadata code. Operations:
+//   resolve  the generated single-app project: declarations appended to
+//            app/build.gradle, class-only JARs for the direct builder
+//   local    the exact app/libs fileTree declaration
+//   graph    a project model on stdin (see deps_model.blood): the full
+//            runtime and compile graphs with JARs and AARs
 fn byte(s: &str, i: usize) -> i32 {
-    if i >= s.as_bytes().len() { return -1; }
-    s.as_bytes()[i] as i32
+    deps_pool.byte(mem.ptr(s), str_len(s) as usize, i)
 }
 
-
 fn matches(s: &str, i: usize, word: &str) -> bool {
-    str_eq(json.slice(s, i, i + word.as_bytes().len()), word)
+    let n = str_len(s) as usize;
+    let m = str_len(word) as usize;
+    i + m <= n && mem.same(mem.at(mem.ptr(s), i), m, mem.ptr(word), m)
 }
 
 fn seek(s: &str, start: usize, c: i32) -> usize {
+    let n = str_len(s) as usize;
     let mut i = start;
-    while i < s.as_bytes().len() && byte(s,i) != c { i += 1; }
+    while i < n && byte(s,i) != c { i += 1; }
     i
 }
 
@@ -27,7 +44,7 @@ fn space(c: i32) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
 
 fn trim(s: &str) -> &str {
     let mut i: usize = 0;
-    let mut end = s.as_bytes().len();
+    let mut end = str_len(s) as usize;
     while space(byte(s,i)) { i += 1; }
     while end > i && space(byte(s,end-1)) { end -= 1; }
     json.slice(s,i,end)
@@ -38,9 +55,10 @@ fn upper(c: i32) -> bool { c >= 65 && c <= 90 }
 fn alnum(c: i32) -> bool { digit(c) || upper(c) || (c >= 97 && c <= 122) }
 
 fn component(s: &str) -> bool {
+    let n = str_len(s) as usize;
     if !alnum(byte(s,0)) { return false; }
     let mut i: usize = 1;
-    while i < s.as_bytes().len() {
+    while i < n {
         let c = byte(s,i);
         if c == 46 {
             if !alnum(byte(s,i+1)) { return false; }
@@ -50,48 +68,22 @@ fn component(s: &str) -> bool {
     true
 }
 
+// A literal version: no range, dynamic selector, snapshot or interpolation.
 fn version(s: &str) -> bool {
     if !digit(byte(s,0)) || !component(s) { return false; }
-    let mut normalized = String.new();
-    let mut i: usize = 0;
-    while i < s.as_bytes().len() {
-        let c = byte(s,i);
-        if upper(c) { normalized.push((c+32) as char); }
-        else { normalized.push(c as char); }
-        i += 1;
-    }
-    let lower = normalized.as_str();
+    let n = str_len(s) as usize;
     let mut j: usize = 0;
-    while j < lower.as_bytes().len() {
-        if matches(lower,j,"snapshot") { return false; }
+    while j + 8 <= n {
+        let mut k: usize = 0;
+        while k < 8 {
+            let c = byte(s,j+k);
+            let low = if upper(c) { c + 32 } else { c };
+            if low != byte("snapshot",k) { break; }
+            k += 1;
+        }
+        if k == 8 { return false; }
         j += 1;
     }
-    true
-}
-
-fn ga(s: &str) -> &str {
-    json.slice(s,0,seek(s,seek(s,0,58)+1,58))
-}
-
-fn pinned(s: &str) -> bool {
-    let n = s.as_bytes().len();
-    if n > 180 { return false; }
-    let a = seek(s,0,58);
-    let b = seek(s,a+1,58);
-    component(json.slice(s,0,a)) && component(json.slice(s,a+1,b)) && version(json.slice(s,b+1,n))
-}
-
-// Maintain insertion order, deduplicate diamonds and refuse any version
-// conflict instead of guessing which artifact Gradle would select.
-fn enqueue(queue: &mut Vec<&str>, coord: &str) -> bool {
-    if !pinned(coord) { return false; }
-    let mut i: usize = 0;
-    while i < queue.len() {
-        if str_eq(ga(queue[i]),ga(coord)) { return str_eq(queue[i],coord); }
-        i += 1;
-    }
-    if queue.len() >= 32 { return false; }
-    queue.push(coord);
     true
 }
 
@@ -115,8 +107,8 @@ fn between(s: &str, start: usize) -> usize {
 // blocks here, never a comment, arbitrary statement or nested dependencies.
 fn after_block(s: &str, start: usize, name: &str) -> usize {
     if !matches(s,start,name) { return start; }
-    let n = s.as_bytes().len();
-    let mut i = between(s,start+name.as_bytes().len());
+    let n = str_len(s) as usize;
+    let mut i = between(s,start+(str_len(name) as usize));
     if byte(s,i) != 123 { return n; }
     let mut depth: usize = 1;
     i += 1;
@@ -133,9 +125,29 @@ fn after_block(s: &str, start: usize, name: &str) -> usize {
     n
 }
 
-// The only supported suffix is a single, complete dependencies block.
-fn declarations(s: &str, queue: &mut Vec<&str>, kotlin: bool) -> bool {
-    let n = s.as_bytes().len();
+// group:name:version, or group:name when a platform supplies the version.
+fn declare(w: &mut deps_data.World, coord: &str, flags: usize) -> bool {
+    let n = str_len(coord) as usize;
+    if n > 180 { return false; }
+    let a = seek(coord,0,58);
+    let b = seek(coord,a+1,58);
+    if a >= n || !component(json.slice(coord,0,a)) || !component(json.slice(coord,a+1,b)) { return false; }
+    let mut ver: usize = 0;
+    if b < n {
+        if !version(json.slice(coord,b+1,n)) { return false; }
+        ver = deps_data.id(w,json.slice(coord,b+1,n));
+    } else if (flags & 16) != 0 { return false; }
+    let group = deps_data.id(w,json.slice(coord,0,a));
+    let name = deps_data.id(w,json.slice(coord,a+1,b));
+    deps_data.row(w,group,name,ver,0,flags,0);
+    true
+}
+
+// The only supported suffix is a single, complete dependencies block of
+// implementation, api and runtimeOnly declarations with literal
+// coordinates, optionally wrapped in platform(...).
+fn declarations(s: &str, w: &mut deps_data.World, kotlin: bool) -> bool {
+    let n = str_len(s) as usize;
     if n >= 65536 || seek(s,0,0) != n { return false; }
     let plugins = after_block(s,between(s,0),"plugins");
     let mut i = after_block(s,plugins,"android");
@@ -144,16 +156,31 @@ fn declarations(s: &str, queue: &mut Vec<&str>, kotlin: bool) -> bool {
     if byte(s,i) != 123 { return false; }
     i = between(s,i+1);
     while byte(s,i) != 125 {
-        if !matches(s,i,"implementation") { return false; }
-        i = blanks(s,i+14);
+        let mut flags: usize = 0;
+        if matches(s,i,"implementation") { flags = 3; i += 14; }
+        else if matches(s,i,"runtimeOnly") { flags = 1; i += 11; }
+        else if matches(s,i,"api") && !alnum(byte(s,i+3)) { flags = 7; i += 3; }
+        else { return false; }
+        i = blanks(s,i);
         let wrapped = byte(s,i) == 40;
         if kotlin && !wrapped { return false; }
         if wrapped { i = blanks(s,i+1); }
+        let platform = matches(s,i,"platform");
+        if platform {
+            i = blanks(s,i+8);
+            if byte(s,i) != 40 { return false; }
+            i = blanks(s,i+1);
+            flags = flags | 16;
+        }
         let quote = byte(s,i);
         if quote != 34 && (quote != 39 || kotlin) { return false; }
         let end = seek(s,i+1,quote);
-        if end == n || !enqueue(queue,json.slice(s,i+1,end)) { return false; }
+        if end == n || !declare(w,json.slice(s,i+1,end),flags) { return false; }
         i = blanks(s,end+1);
+        if platform {
+            if byte(s,i) != 41 { return false; }
+            i = blanks(s,i+1);
+        }
         if wrapped {
             if byte(s,i) != 41 { return false; }
             i = blanks(s,i+1);
@@ -163,310 +190,6 @@ fn declarations(s: &str, queue: &mut Vec<&str>, kotlin: bool) -> bool {
         i = between(s,i);
     }
     between(s,i+1) == n
-}
-
-// Small non-expanding POM subset. Index elements in preorder and jump past
-// whole subtrees (in particular plugins and their own dependency lists).
-struct Element {
-    tag: &str,
-    start: usize,
-    body: &str,
-    next: usize,
-}
-
-fn xml(s: &str, nodes: &mut Vec<Element>) -> bool {
-    let n = s.as_bytes().len();
-    if n >= 524288 || seek(s,0,0) != n || s.contains("published-with-gradle-metadata") { return false; }
-    let mut stack: Vec<usize> = Vec.new();
-    let mut depth: usize = 0;
-    let mut i: usize = 0;
-    while i < n {
-        let open = seek(s,i,60);
-        if depth == 0 && str_len(trim(json.slice(s,i,open))) != 0 { return false; }
-        if open == n { break; }
-        if matches(s,open,"<!--") {
-            i = open+4;
-            while i < n && !matches(s,i,"--") { i += 1; }
-            if byte(s,i+2) != 62 { return false; }
-            i += 3;
-            continue;
-        }
-        let end = seek(s,open,62);
-        if end == n { return false; }
-        i = end+1;
-        if open == 0 && matches(s,open,"<?xml ") && byte(s,end-1) == 63 { continue; }
-        let closing = byte(s,open+1) == 47;
-        let empty = byte(s,end-1) == 47;
-        let mut start = open+1;
-        if closing { start += 1; }
-        let mut stop = start;
-        while alnum(byte(s,stop)) || byte(s,stop) == 46 || byte(s,stop) == 45 || byte(s,stop) == 95 { stop += 1; }
-        if stop == start { return false; } // Includes DOCTYPE, CDATA and processing instructions.
-        let tag = json.slice(s,start,stop);
-        let mut limit = end;
-        if empty { limit -= 1; }
-        let attrs = trim(json.slice(s,stop,limit));
-        if str_len(attrs) > 0 {
-            if !space(byte(s,stop)) || attrs.contains("<") || (depth > 0 && attrs.contains("xmlns")) { return false; }
-        }
-        if closing {
-            if depth == 0 || empty || str_len(attrs) > 0 { return false; }
-            depth -= 1;
-            let index = stack[depth];
-            let pos = nodes[index].start;
-            if !str_eq(nodes[index].tag,tag) { return false; }
-            let next = nodes.len();
-            nodes[index] = Element { tag: tag, start: pos, body: trim(json.slice(s,pos,open)), next: next };
-        } else {
-            if depth == 0 && (nodes.len() > 0 || !str_eq(tag,"project")) { return false; }
-            if depth >= 64 || nodes.len() >= 8192 { return false; }
-            let index = nodes.len();
-            nodes.push(Element { tag: tag, start: i, body: "", next: index+1 });
-            if !empty {
-                if depth == stack.len() { stack.push(index); }
-                else { stack[depth] = index; }
-                depth += 1;
-            }
-        }
-    }
-    depth == 0 && nodes.len() > 0
-}
-
-// Absent is len; duplicate is len+1. Both are distinct from an empty tag.
-fn child(nodes: &Vec<Element>, parent: usize, name: &str) -> usize {
-    if parent >= nodes.len() { return parent; }
-    let mut found = nodes.len();
-    let mut i = parent+1;
-    while i < nodes[parent].next {
-        if str_eq(nodes[i].tag,name) {
-            if found < nodes.len() { return nodes.len()+1; }
-            found = i;
-        }
-        i = nodes[i].next;
-    }
-    found
-}
-
-fn field(nodes: &Vec<Element>, parent: usize, name: &str) -> &str {
-    let i = child(nodes,parent,name);
-    if i == nodes.len() { return ""; }
-    if i > nodes.len() || i+1 != nodes[i].next || str_len(nodes[i].body) == 0 { return "!"; }
-    nodes[i].body
-}
-
-fn gav(group: &str, artifact: &str, ver: &str) -> &str {
-    json.cat(json.cat(group,":",artifact),":",ver)
-}
-
-fn dependencies(nodes: &Vec<Element>, root: usize, queue: &mut Vec<&str>, allow: bool) -> bool {
-    let deps = child(nodes,root,"dependencies");
-    if deps == nodes.len() { return true; }
-    if deps > nodes.len() { return false; }
-    let mut i = deps+1;
-    while i < nodes[deps].next {
-        let dep = i;
-        i = nodes[dep].next;
-        if !str_eq(nodes[dep].tag,"dependency") { return false; }
-        let scope = field(nodes,dep,"scope");
-        let optional = field(nodes,dep,"optional");
-        if str_eq(scope,"test") || str_eq(scope,"provided") || str_eq(optional,"true") { continue; }
-        if !allow || (str_len(scope) > 0 && !str_eq(scope,"compile")) { return false; }
-        if str_len(optional) > 0 && !str_eq(optional,"false") { return false; }
-        let kind = field(nodes,dep,"type");
-        if str_len(kind) > 0 && !str_eq(kind,"jar") { return false; }
-        if child(nodes,dep,"classifier") != nodes.len() || child(nodes,dep,"exclusions") != nodes.len() || child(nodes,dep,"systemPath") != nodes.len() { return false; }
-        let coord = gav(field(nodes,dep,"groupId"),field(nodes,dep,"artifactId"),field(nodes,dep,"version"));
-        if !enqueue(queue,coord) { return false; }
-    }
-    true
-}
-
-// Return the pinned parent for separate verification, "" at the root,
-// or a reason prefixed with ! for the Gradle fallback.
-fn model(s: &str, expected: &str, parent: bool, queue: &mut Vec<&str>) -> &str {
-    let mut nodes: Vec<Element> = Vec.new();
-    if !xml(s,&mut nodes) || !str_eq(field(&nodes,0,"modelVersion"),"4.0.0") {
-        return "!unsupported POM or Gradle module metadata";
-    }
-    let kind = field(&nodes,0,"packaging");
-    if parent {
-        if !str_eq(kind,"pom") { return "!expected a parent POM"; }
-    } else if str_len(kind) > 0 && !str_eq(kind,"jar") { return "!non-JAR packaging"; }
-
-    let mut group = field(&nodes,0,"groupId");
-    let mut ver = field(&nodes,0,"version");
-    let mut ancestor: &str = "";
-    let p = child(&nodes,0,"parent");
-    if p != nodes.len() {
-        let pg = field(&nodes,p,"groupId");
-        let pv = field(&nodes,p,"version");
-        ancestor = gav(pg,field(&nodes,p,"artifactId"),pv);
-        if !pinned(ancestor) { return "!unsupported parent coordinate"; }
-        if str_len(group) == 0 { group = pg; }
-        if str_len(ver) == 0 { ver = pv; }
-    }
-    if !str_eq(expected,gav(group,field(&nodes,0,"artifactId"),ver)) { return "!POM coordinate mismatch"; }
-    let dist = child(&nodes,0,"distributionManagement");
-    if child(&nodes,dist,"relocation") != nodes.len() || child(&nodes,0,"repositories") != nodes.len() {
-        return "!relocation or custom repositories";
-    }
-    let profiles = child(&nodes,0,"profiles");
-    if profiles > nodes.len() { return "!ambiguous profiles"; }
-    if profiles < nodes.len() {
-        let mut i = profiles+1;
-        while i < nodes[profiles].next {
-            if !str_eq(nodes[i].tag,"profile") || child(&nodes,i,"dependencies") != nodes.len() ||
-                child(&nodes,i,"dependencyManagement") != nodes.len() || child(&nodes,i,"repositories") != nodes.len() {
-                return "!profile-specific dependencies or repositories";
-            }
-            i = nodes[i].next;
-        }
-    }
-    if !dependencies(&nodes,child(&nodes,0,"dependencyManagement"),queue,false) ||
-        !dependencies(&nodes,0,queue,!parent) { return "!unsupported or conflicting transitive dependencies"; }
-    ancestor
-}
-
-// Keys live in a private flat directory. Escape uppercase letters too, so
-// a case-insensitive macOS filesystem cannot alias two Maven coordinates.
-fn cache_name(coord: &str, ext: &str) -> &str {
-    let mut out = String.new();
-    let mut i: usize = 0;
-    while i < coord.as_bytes().len() {
-        let c = byte(coord,i);
-        if c == 58 { out.push(126 as char); }
-        else {
-            if upper(c) { out.push(33 as char); }
-            out.push(c as char);
-        }
-        i += 1;
-    }
-    out.push_str(ext);
-    out.as_str()
-}
-
-fn central(coord: &str, ext: &str) -> &str {
-    let mut url = String.new();
-    url.push_str("https://repo.maven.apache.org/maven2/");
-    let a = seek(coord,0,58);
-    let b = seek(coord,a+1,58);
-    let artifact = json.slice(coord,a+1,b);
-    let ver = json.slice(coord,b+1,coord.as_bytes().len());
-    let mut i: usize = 0;
-    while i < a {
-        let c = byte(coord,i);
-        if c == 46 { url.push(47 as char); }
-        else { url.push(c as char); }
-        i += 1;
-    }
-    url.push_str(json.cat("/",artifact,"/"));
-    url.push_str(json.cat(ver,"/",artifact));
-    url.push_str(json.cat("-",ver,ext));
-    url.as_str()
-}
-
-fn hash_text(s: &str, n: usize) -> bool {
-    if s.as_bytes().len() != n { return false; }
-    let mut i: usize = 0;
-    while i < n {
-        let c = byte(s,i);
-        if !digit(c) && (c < 97 || c > 102) { return false; }
-        i += 1;
-    }
-    true
-}
-
-fn digest(path: &str, data: &str, legacy: bool) -> &str {
-    let mut argv: Vec<&str> = Vec.new();
-    if sys.mac() {
-        argv.push("/usr/bin/shasum");
-        argv.push("-a");
-        if legacy { argv.push("1"); } else { argv.push("256"); }
-    } else if legacy { argv.push("/usr/bin/sha1sum"); }
-    else { argv.push("/usr/bin/sha256sum"); }
-    if str_len(path) > 0 { argv.push(path); }
-    let res = sys.run(&argv,"",data,5000,8192);
-    if res.code != 0 || res.truncated { return ""; }
-    // GNU checksum tools escape names containing a backslash or newline.
-    let start: usize = if res.out.starts_with("\\") { 1 } else { 0 };
-    json.slice(res.out,start,seek(res.out,0,32))
-}
-
-struct Download { status: &str, body: &str }
-
-// Do not follow redirects, read a curl config, or use repository URLs from
-// project/POM data. Capture binary output and the exact final HTTP status.
-fn get(url: &str, limit: i32, deadline: i64) -> Download {
-    let mut args: Vec<&str> = Vec.new();
-    args.push("/usr/bin/curl");
-    args.push("-q");
-    args.push("--silent");
-    args.push("--globoff");
-    args.push("--proto");
-    args.push("=https");
-    args.push("--connect-timeout");
-    args.push("8");
-    args.push("--max-time");
-    args.push("25");
-    args.push("--max-filesize");
-    if limit == 16384 { args.push("16384"); }
-    else if limit == 524288 { args.push("524288"); }
-    else { args.push("16777216"); }
-    args.push("--write-out");
-    args.push("%{http_code}");
-    args.push(url);
-    let timeout = (deadline - sys.now_ms()) as i32;
-    let r = sys.run(&args,"","",timeout,limit+3);
-    let n = r.out.as_bytes().len();
-    if r.code != 0 || r.truncated || n < 3 { return Download { status: "", body: "" }; }
-    Download { status: json.slice(r.out,n-3,n), body: json.slice(r.out,0,n-3) }
-}
-
-fn fetch(url: &str, path: &str, pin: &str, limit: i32, deadline: i64) -> &str {
-    if str_eq(sys.env("BS_DEPS_OFFLINE"),"1") { return "!offline cache miss"; }
-    let mut checksum = get(str_concat(url,".sha256"),16384,deadline);
-    let legacy = str_eq(checksum.status,"404");
-    if legacy { checksum = get(str_concat(url,".sha1"),16384,deadline); }
-    let expected = trim(checksum.body);
-    let size: usize = if legacy { 40 } else { 64 };
-    if !str_eq(checksum.status,"200") || !hash_text(expected,size) {
-        return "!Central checksum unavailable or invalid";
-    }
-    let file = get(url,limit,deadline);
-    if !str_eq(file.status,"200") || str_len(file.body) == 0 { return "!Central download failed"; }
-    let sha = digest("",file.body,false);
-    let check = if legacy { digest("",file.body,true) } else { sha };
-    if !hash_text(sha,64) || !str_eq(check,expected) { return "!Central checksum mismatch"; }
-    if !sys.create(pin,sha) && !str_eq(sys.read(pin,65),sha) { return "!pinned SHA-256 mismatch"; }
-    if !sys.atomic(path,file.body) { return "!cannot write dependency cache"; }
-    ""
-}
-
-// Never trust a stale classpath or skip a damaged file. Re-parse verified
-// POMs even offline and recompute the graph from the current declarations.
-fn cached(dir: &str, coord: &str, ext: &str, deadline: i64, log: &mut String) -> &str {
-    if !pinned(coord) || sys.now_ms() >= deadline { return "!invalid coordinate or resolution limit"; }
-    let name = cache_name(coord,ext);
-    if str_len(name) > 230 { return "!coordinate too long"; }
-    let path = sys.join(dir,name);
-    let pin = str_concat(path,".sha256");
-    if sys.is_link(path) || sys.is_link(pin) || (sys.exists(pin) && !sys.is_file(pin)) {
-        return "!unsafe dependency cache entry";
-    }
-    if sys.exists(path) {
-        let sha = sys.read(pin,65);
-        if !sys.is_file(path) || !hash_text(sha,64) || !str_eq(sha,digest(path,"",false)) {
-            return "!cache integrity failure (remove damaged entry and retry)";
-        }
-        log.push_str("Cache hit ");
-    } else {
-        let limit = if str_eq(ext,".jar") { 16777216 } else { 524288 };
-        let err = fetch(central(coord,ext),path,pin,limit,deadline);
-        if str_len(err) > 0 { return err; }
-        log.push_str("Downloaded ");
-    }
-    log.push_str(json.cat(coord,ext,"\n"));
-    path
 }
 
 // The direct builder dexes classes only. Avoid silently dropping Java
@@ -481,7 +204,7 @@ fn class_jar(path: &str) -> bool {
     let mut i: usize = 0;
     let mut classes = false;
     let mut manifest = false;
-    while i < list.out.as_bytes().len() {
+    while i < (str_len(list.out) as usize) {
         let end = seek(list.out,i,10);
         let entry = json.slice(list.out,i,end);
         i = end+1;
@@ -511,7 +234,7 @@ fn class_jar(path: &str) -> bool {
         // javac can follow Class-Path references outside the verified graph.
         let mut lower = String.new();
         let mut j: usize = 0;
-        while j < info.out.as_bytes().len() {
+        while j < (str_len(info.out) as usize) {
             let c = byte(info.out,j);
             if upper(c) { lower.push((c+32) as char); }
             else { lower.push(c as char); }
@@ -527,10 +250,6 @@ fn fallback(reason: &str) -> &str {
     json.cat("{\"ok\":false,\"jars\":[],\"log\":",json.quote(log),"}")
 }
 
-fn rejected(coord: &str, reason: &str) -> &str {
-    fallback(json.cat(coord," – ",json.slice(reason,1,reason.as_bytes().len())))
-}
-
 fn before(a: &str, b: &str) -> bool {
     let mut i: usize = 0;
     while byte(a,i) >= 0 && byte(a,i) == byte(b,i) { i += 1; }
@@ -540,7 +259,7 @@ fn before(a: &str, b: &str) -> bool {
 fn safe_path(path: &str) -> bool {
     if !path.starts_with("/") { return false; }
     let mut i: usize = 0;
-    while i < path.as_bytes().len() {
+    while i < (str_len(path) as usize) {
         let c = byte(path,i);
         // Classpath separator, control characters and unzip glob syntax.
         if c < 32 || c == 127 || c == 58 || c == 42 || c == 63 || c == 91 { return false; }
@@ -602,7 +321,32 @@ fn local_jars() -> &str {
     success(&jars,"Local JARs from app/libs\n")
 }
 
+fn cache(w: &mut deps_data.World) -> bool {
+    !sys.is_link(w.dir) && sys.mkdirs(w.dir)
+}
+
+fn summary(w: &mut deps_data.World, g: &mut deps_graph.Graph, start: i64) {
+    let mut libraries: usize = 0;
+    let mut i: usize = 0;
+    while i < g.order.len() {
+        if g.order[i] >= g.projects { libraries += 1; }
+        i += 1;
+    }
+    mem.put(&mut w.log, "Google Maven and Maven Central: ");
+    mem.number(&mut w.log, libraries);
+    mem.put(&mut w.log, " libraries, ");
+    mem.number(&mut w.log, w.downloads);
+    mem.put(&mut w.log, " files downloaded, ");
+    mem.number(&mut w.log, w.hits);
+    mem.put(&mut w.log, " cached files read, ");
+    mem.number(&mut w.log, (sys.now_ms() - start) as usize);
+    mem.put(&mut w.log, " ms\n");
+}
+
+// The generated single-app project. Its direct builder compiles and dexes
+// class-only JARs, so any Android library in the graph still needs Gradle.
 fn resolve() -> &str {
+    let start = sys.now_ms();
     let root = sys.env("BS_PROJECT");
     let data = sys.env("BS_DATA");
     if !root.starts_with("/") || !safe_path(data) || sys.is_link(data) {
@@ -616,42 +360,174 @@ fn resolve() -> &str {
     }
     let kotlin = sys.is_file(kts);
     let script = if kotlin { kts } else { groovy };
-    let mut queue: Vec<&str> = Vec.new();
-    if !declarations(sys.read(script,65536),&mut queue,kotlin) {
-        return fallback("expected literal implementation JARs with unambiguous pinned group:artifact:version");
+    let mut w = deps_data.world(sys.join(data,"maven-v2"),str_eq(sys.env("BS_DEPS_OFFLINE"),"1"),start+80000);
+    let path = deps_data.id(&mut w,":app");
+    let project = deps_data.project(&mut w,path);
+    w.prow[project] = w.rg.len();
+    if !declarations(sys.read(script,65536),&mut w,kotlin) {
+        return fallback("expected literal implementation, api or runtimeOnly declarations with pinned group:artifact:version");
     }
-    let dir = sys.join(data,"maven-v1");
-    if sys.is_link(dir) || !sys.mkdirs(dir) { return fallback("unsafe or unavailable dependency cache"); }
-    let deadline = sys.now_ms()+60000;
-    let mut log = String.new();
-    log.push_str("Maven Central\n");
+    w.prow_end[project] = w.rg.len();
+    if w.prow_end[project] > w.prow[project] && !cache(&mut w) { return fallback("unsafe or unavailable dependency cache"); }
+    let mut ps = deps_pom.poms();
+    let mut g = deps_graph.graph(&mut w,project);
+    if !deps_graph.resolve(&mut w,&mut ps,&mut g) { return fallback(mem.text(&mut w.error)); }
+    // Do not download any JAR until the entire graph is supported.
     let mut i: usize = 0;
-    while i < queue.len() {
-        let mut coord = queue[i];
-        let mut depth: usize = 0;
-        while str_len(coord) > 0 {
-            if depth > 4 { return fallback("parent POM chain too deep"); }
-            let pom = cached(dir,coord,".pom",deadline,&mut log);
-            if pom.starts_with("!") { return rejected(coord,pom); }
-            let next = model(sys.read(pom,524288),coord,depth > 0,&mut queue);
-            if next.starts_with("!") { return rejected(coord,next); }
-            coord = next;
-            depth += 1;
+    while i < g.order.len() {
+        if g.order[i] >= g.projects && (g.reach[g.order[i]] & 3) != 0 {
+            let c = deps_graph.selected(&mut w,&mut g,i);
+            if w.ckind[c] == 2 {
+                return fallback(str_concat(deps_data.coordinate(&mut w,c)," is an Android library (AAR), which this direct build cannot merge yet"));
+            }
         }
         i += 1;
     }
-
-    // Do not download any JAR until the entire POM graph is supported.
+    if !deps_graph.artifacts(&mut w,&mut g) { return fallback(mem.text(&mut w.error)); }
     let mut jars: Vec<&str> = Vec.new();
     i = 0;
-    while i < queue.len() {
-        let path = cached(dir,queue[i],".jar",deadline,&mut log);
-        if path.starts_with("!") { return rejected(queue[i],path); }
-        if !class_jar(path) { return fallback(str_concat(queue[i]," has unsupported JAR contents or unzip is unavailable")); }
-        jars.push(path);
+    while i < g.order.len() {
+        if g.order[i] >= g.projects && (g.reach[g.order[i]] & 3) != 0 {
+            let c = deps_graph.selected(&mut w,&mut g,i);
+            if w.ckind[c] == 1 {
+                let file = deps_fetch.local(&mut w,w.cfdir[c],w.cfile[c],"");
+                if !class_jar(file) {
+                    return fallback(str_concat(deps_data.coordinate(&mut w,c)," has unsupported JAR contents or unzip is unavailable"));
+                }
+                jars.push(file);
+            }
+        }
         i += 1;
     }
-    success(&jars,log.as_str())
+    summary(&mut w,&mut g,start);
+    success(&jars,mem.text(&mut w.log))
+}
+
+fn text(out: &mut mem.Buf, s: &str) {
+    mem.quoted(out,mem.ptr(s),str_len(s) as usize);
+}
+
+fn flag(out: &mut mem.Buf, name: &str, value: bool) {
+    mem.put(out,name);
+    mem.put(out,if value { "true" } else { "false" });
+}
+
+fn refused(w: &mut deps_data.World) -> &str {
+    let mut out = mem.new(1024);
+    mem.put(&mut out,"{\"ok\":false,\"error\":");
+    text(&mut out,mem.text(&mut w.error));
+    mem.put(&mut out,",\"log\":");
+    text(&mut out,mem.text(&mut w.log));
+    mem.put(&mut out,"}");
+    mem.text(&mut out)
+}
+
+// Full graphs for a project model. Every path in the answer is a verified
+// file in Studio's private cache.
+fn graph(request: &str) -> &str {
+    let start = sys.now_ms();
+    let data = sys.env("BS_DATA");
+    let root = sys.env("BS_PROJECT");
+    let mut w = deps_data.world(sys.join(data,"maven-v2"),str_eq(sys.env("BS_DEPS_OFFLINE"),"1"),start+1200000);
+    if !safe_path(data) || sys.is_link(data) || !cache(&mut w) {
+        deps_data.fail(&mut w,"unsafe or unavailable dependency cache","");
+        return refused(&mut w);
+    }
+    mem.put(&mut w.buf,request);
+    let fetch = !json.boolval(request,"metadataOnly");
+    let options = deps_model.read(&mut w,if root.starts_with("/") { root } else { "" });
+    if deps_data.failed(&mut w) { return refused(&mut w); }
+    let mut ps = deps_pom.poms();
+    let mut g = deps_graph.graph(&mut w,options.root);
+    let mut f: usize = 0;
+    while f < options.fg.len() {
+        deps_graph.force(&mut w,&mut g,options.fg[f],options.fa[f],options.fv[f]);
+        f += 1;
+    }
+    if !deps_graph.resolve(&mut w,&mut ps,&mut g) { return refused(&mut w); }
+    if fetch && !deps_graph.artifacts(&mut w,&mut g) { return refused(&mut w); }
+    if !fetch && !deps_fetch.verify(&mut w) { return refused(&mut w); }
+    let mut out = mem.new(262144);
+    let mut runtime = mem.new(65536);
+    let mut compile = mem.new(65536);
+    let mut projects = mem.new(4096);
+    mem.put(&mut out,"{\"ok\":true,\"components\":[");
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < g.order.len() {
+        let node = g.order[i];
+        let bits = g.reach[node];
+        if node < g.projects {
+            if projects.len > 0 { mem.push(&mut projects,44); }
+            mem.put(&mut projects,"{\"path\":");
+            text(&mut projects,deps_pool.text(w.pk[node]));
+            flag(&mut projects,",\"runtime\":",(bits & 1) != 0);
+            flag(&mut projects,",\"compile\":",(bits & 2) != 0);
+            mem.put(&mut projects,"}");
+        } else {
+            let c = deps_graph.selected(&mut w,&mut g,i);
+            if count > 0 { mem.push(&mut out,44); }
+            count += 1;
+            mem.put(&mut out,"\n{\"id\":");
+            text(&mut out,deps_data.coordinate(&mut w,c));
+            mem.put(&mut out,",\"kind\":");
+            let library = (bits & 3) != 0;
+            text(&mut out,if !library || w.ckind[c] == 0 { "none" } else if w.ckind[c] == 2 { "aar" } else { "jar" });
+            flag(&mut out,",\"runtime\":",(bits & 5) != 0);
+            flag(&mut out,",\"compile\":",(bits & 10) != 0);
+            flag(&mut out,",\"platform\":",(bits & 12) != 0);
+            mem.put(&mut out,",\"metadata\":");
+            text(&mut out,if w.cmeta[c] == 2 { "module" } else { "pom" });
+            if w.cvariant[c] != 0 {
+                mem.put(&mut out,",\"variant\":");
+                text(&mut out,deps_pool.text(w.cvariant[c]));
+            }
+            if library && w.ckind[c] != 0 && fetch {
+                let file = deps_fetch.local(&mut w,w.cfdir[c],w.cfile[c],"");
+                mem.put(&mut out,",\"file\":");
+                text(&mut out,file);
+                mem.put(&mut out,",\"sha256\":");
+                text(&mut out,sys.read(str_concat(file,".sha256"),65));
+                mem.put(&mut out,",\"repository\":");
+                text(&mut out,sys.read(str_concat(file,".origin"),16));
+                if w.ckind[c] == 1 {
+                    if (bits & 1) != 0 {
+                        if runtime.len > 0 { mem.push(&mut runtime,44); }
+                        text(&mut runtime,file);
+                    }
+                    if (bits & 2) != 0 {
+                        if compile.len > 0 { mem.push(&mut compile,44); }
+                        text(&mut compile,file);
+                    }
+                }
+            }
+            mem.put(&mut out,"}");
+        }
+        i += 1;
+    }
+    mem.put(&mut out,"],\n\"projects\":[");
+    mem.copy(&mut out,projects.p,projects.len);
+    mem.put(&mut out,"],\n\"runtime\":[");
+    mem.copy(&mut out,runtime.p,runtime.len);
+    mem.put(&mut out,"],\n\"compile\":[");
+    mem.copy(&mut out,compile.p,compile.len);
+    mem.put(&mut out,"],\n\"stats\":{\"components\":");
+    mem.number(&mut out,count);
+    mem.put(&mut out,",\"downloaded\":");
+    mem.number(&mut out,w.downloads);
+    mem.put(&mut out,",\"cached\":");
+    mem.number(&mut out,w.hits);
+    mem.put(&mut out,",\"passes\":");
+    mem.number(&mut out,g.passes);
+    mem.put(&mut out,",\"ms\":");
+    mem.number(&mut out,(sys.now_ms() - start) as usize);
+    mem.put(&mut out,",\"peakRssMiB\":");
+    mem.number(&mut out,mem.resident());
+    mem.put(&mut out,"},\n\"log\":");
+    summary(&mut w,&mut g,start);
+    text(&mut out,mem.text(&mut w.log));
+    mem.put(&mut out,"}");
+    mem.text(&mut out)
 }
 
 fn main() -> i32 {
@@ -666,6 +542,7 @@ fn main() -> i32 {
     sys.setenv("ZIPINFOOPT","");
     if str_eq(args_get(1),"resolve") { println_str(resolve()); }
     else if str_eq(args_get(1),"local") { println_str(local_jars()); }
-    else { println_str(fallback("expected resolve or local")); }
+    else if str_eq(args_get(1),"graph") { println_str(graph(request)); }
+    else { println_str(fallback("expected resolve, local or graph")); }
     0
 }
