@@ -38,6 +38,77 @@ pub struct State {
     pub resources: &str,
 }
 
+struct Listing { out: &str }
+
+fn line(out: &mut mem.Buf, digest: &str, file: &str) {
+    mem.put(out, digest);
+    mem.put(out, "  ");
+    mem.put(out, file);
+    mem.push(out, 10);
+}
+
+// One `digest  path` line per file, in order. Tools, the platform and
+// downloaded libraries outside the project are tens of megabytes that do not
+// change between builds. Their digests are remembered in Studio's private
+// data under the file's size, times and inode. Everything in the project is
+// read and hashed on every build. A failed or short batch disables reuse.
+fn listing(files: &Vec<&str>, first: usize, root: &str, folder: &str) -> &str {
+    let memo = sys.join(folder, "tools.memo");
+    let known = if sys.is_link(memo) { "" } else { sys.read(memo, 1048576) };
+    let inside = str_concat(root, "/");
+    let mut args: Vec<&str> = Vec.new();
+    let mut ids: Vec<&str> = Vec.new();
+    let mut found: Vec<&str> = Vec.new();
+    let mut i: usize = 0;
+    while i < first { args.push(files[i]); i += 1; }
+    while i < files.len() {
+        let file = files[i];
+        let mut id = "";
+        let mut digest = "";
+        if file.starts_with("/") && !file.starts_with(inside) {
+            id = forge_helper.stat_id(file);
+            if str_len(id) > 0 {
+                let at = scaffold.find(known, 0, json.cat("  ", id, "\n"));
+                if at >= 64 && at < str_len(known) as usize && (at == 64 || known.as_bytes()[at - 65] == 10) {
+                    digest = sys.slice(known, at - 64, at);
+                }
+            }
+        }
+        ids.push(id);
+        found.push(digest);
+        if str_len(digest) == 0 { args.push(file); }
+        i += 1;
+    }
+    let mut fresh = "";
+    if args.len() > first {
+        let list = sys.run(&args, "", "", 30000, 1048576);
+        if list.code != 0 || list.truncated || list.timed_out || str_len(list.out) == 0 { return ""; }
+        fresh = list.out;
+    }
+    let mut out = mem.new(8192);
+    let mut keep = mem.new(4096);
+    let mut learned = false;
+    let mut at: usize = 0;
+    i = first;
+    while i < files.len() {
+        let mut digest = found[i - first];
+        if str_len(digest) == 0 {
+            // GNU sha256sum prefixes lines with escaped names with a backslash.
+            if at < str_len(fresh) as usize && fresh.as_bytes()[at] == 92 { at += 1; }
+            if at + 64 > str_len(fresh) as usize { return ""; }
+            digest = sys.slice(fresh, at, at + 64);
+            at = scaffold.find(fresh, at, "\n") + 1;
+            if str_len(ids[i - first]) > 0 { learned = true; }
+        }
+        line(&mut out, digest, files[i]);
+        if str_len(ids[i - first]) > 0 { line(&mut keep, digest, ids[i - first]); }
+        i += 1;
+    }
+    if at != str_len(fresh) as usize { return ""; }
+    if learned && keep.len < 1048576 && !sys.is_link(folder) && sys.mkdirs(folder) { sys.atomic(memo, mem.text(&mut keep)); }
+    mem.keep(out.p, out.len)
+}
+
 fn disabled() -> State { State {file:"",record:"",all:"",code:"",dir:"",resources:""} }
 
 pub fn snapshot(inputs: &Vec<&str>, libs: &Vec<&str>, kotlin: bool) -> State {
@@ -49,6 +120,7 @@ pub fn snapshot(inputs: &Vec<&str>, libs: &Vec<&str>, kotlin: bool) -> State {
     // Resource tools and configuration are shared with the code key.
     files.push(apk.platform());
     files.push(apk.tool("aapt"));
+    optional(&mut files, forge_res.aapt2());
     optional(&mut files, sys.join(root, "settings.gradle"));
     optional(&mut files, sys.join(root, "app/build.gradle"));
     let shared = files.len() - options;
@@ -67,9 +139,9 @@ pub fn snapshot(inputs: &Vec<&str>, libs: &Vec<&str>, kotlin: bool) -> State {
     let code_count = files.len() - options;
     files.push(apk.key_path());
     apk.extend(&mut files, &resources);
-    // One batch. A failed, oversized or truncated digest list disables reuse.
-    let list = sys.run(&files, "", "", 30000, 1048576);
-    if list.code != 0 || list.truncated || list.timed_out || str_len(list.out) == 0 { return disabled(); }
+    let text = listing(&files, options, root, sys.join(data, "build-cache"));
+    if str_len(text) == 0 { return disabled(); }
+    let list = Listing { out:text };
     let mut cut: usize = 0;
     let mut prefix: usize = 0;
     let mut code_end: usize = 0;
@@ -88,7 +160,7 @@ pub fn snapshot(inputs: &Vec<&str>, libs: &Vec<&str>, kotlin: bool) -> State {
     if sys.is_link(file) { return disabled(); }
     let raw_record = sys.read(file, 8192);
     let record = if json.valid(raw_record) { raw_record } else { "" };
-    let version = "direct-v3\n";
+    let version = "direct-v4\n";
     let code = str_concat(version,sys.slice(list.out,0,code_end));
     let all = artifact_digest.hash(str_concat(version,list.out));
     let resources_key = artifact_digest.hash(json.cat(version,sys.slice(list.out,0,prefix),
@@ -124,6 +196,16 @@ fn copy_file(source: &str, dest: &str) -> bool {
     result.code == 0 && !result.timed_out
 }
 
+// aapt2 compiles each resource file once and links the cached results. Without
+// aapt2 the original single aapt step still builds the package.
+fn link(src: &str, work: &str, id: &str, log: &mut String) -> &str {
+    if str_len(forge_res.aapt2()) == 0 || str_eq(sys.env("BS_FORGE_AAPT"),"1") { return apk.resources(src,work,id); }
+    let staged = forge_manifest.simple(src,work,id);
+    if str_len(staged) > 0 { return staged; }
+    if !sys.mkdirs(sys.join(work,"gen")) { return "Cannot stage Android resources"; }
+    forge_res.simple(src,work,sys.join(work,"AndroidManifest.xml"),log)
+}
+
 // aapt add mutates unsigned.apk. Only preserve a pristine resource package,
 // and only use generated Java and the package together from the same record.
 pub fn resources(state: &State, src: &str, work: &str, id: &str, log: &mut String) -> &str {
@@ -142,7 +224,7 @@ pub fn resources(state: &State, src: &str, work: &str, id: &str, log: &mut Strin
         sys.remove(java);
         log.push_str("Resource cache incomplete or changed. Rebuilding.\n");
     }
-    let error = apk.resources(src,work,id);
+    let error = link(src,work,id,log);
     if str_len(error) == 0 && str_len(state.all) > 0 {
         let backup = sys.join(work,"resources.apk");
         if !copy_file(package,backup) { sys.remove(backup); }
@@ -155,6 +237,37 @@ fn dex_path(dir: &str, base: &str, index: i32) -> &str {
     sys.join(dir,json.cat(base,suffix,".dex"))
 }
 
+// The compressed DEX entries of the last package. Stage a private copy and
+// check it together with every cached DEX in one batch. The DEX files stay
+// where they are: this build only needs their compressed form.
+fn reuse_zip(state: &State, hashes: &str, work: &str) -> bool {
+    let expected = json.get(state.record,"dexZip");
+    let staged = sys.join(work,"dex.zip");
+    if str_len(expected) != 64 || !copy_file(sys.join(state.dir,"bloodroid.dex.zip"),staged) { return false; }
+    let mut args = artifact_digest.checksum();
+    args.push(staged);
+    let mut i = 1;
+    while i <= (str_len(hashes) / 64) as i32 {
+        let file = dex_path(state.dir,"bloodroid",i);
+        if sys.is_link(file) || !sys.is_file(file) { sys.remove(staged); return false; }
+        args.push(file);
+        i += 1;
+    }
+    let list = sys.run(&args,"","",30000,65536);
+    let mut ok = list.code == 0 && !list.truncated && !list.timed_out;
+    let mut at: usize = 0;
+    i = 0;
+    while ok && i <= (str_len(hashes) / 64) as i32 {
+        if at < str_len(list.out) as usize && list.out.as_bytes()[at] == 92 { at += 1; }
+        let want = if i == 0 { expected } else { sys.slice(hashes,((i-1)*64) as usize,(i*64) as usize) };
+        ok = str_eq(sys.slice(list.out,at,at+64),want);
+        at = scaffold.find(list.out,at,"\n") + 1;
+        i += 1;
+    }
+    if !ok { sys.remove(staged); }
+    ok
+}
+
 // The private record contains one 64-byte digest per ordered DEX.
 // Remove every partial copy before handing the work directory to D8.
 pub fn reuse_dex(state: &State, key: &str, work: &str) -> bool {
@@ -162,6 +275,7 @@ pub fn reuse_dex(state: &State, key: &str, work: &str) -> bool {
     let hashes = json.get(state.record,"dex");
     let count = str_len(hashes);
     if count == 0 || count % 64 != 0 || count > 4096 { return false; }
+    if reuse_zip(state,hashes,work) { return true; }
     let mut i = 1;
     let mut pos: usize = 0;
     while pos < count as usize {
@@ -202,12 +316,23 @@ pub struct Stages {
     pub dex: &str,
     pub package: &str,
     pub java: &str,
+    pub zip: &str,
+    pub kept: bool,
 }
 
 pub fn capture(state: &State, key: &str, work: &str, generated: &Vec<&str>) -> Stages {
-    let mut stages = Stages {dex:"",package:"",java:""};
+    let mut stages = Stages {dex:"",package:"",java:"",zip:"",kept:false};
     if str_len(state.all) == 0 { return stages; }
-    if str_len(key) > 0 { stages.dex = dex_hashes(work); }
+    let archive = sys.join(work,"dex.zip");
+    if str_len(key) > 0 && sys.is_file(archive) && !sys.is_file(sys.join(work,"classes.dex")) {
+        // reuse_zip verified these against the record a moment ago.
+        stages.kept = true;
+        stages.dex = json.get(state.record,"dex");
+        stages.zip = json.get(state.record,"dexZip");
+    } else if str_len(key) > 0 {
+        stages.dex = dex_hashes(work);
+        if sys.is_file(archive) { stages.zip = artifact_digest.content(archive); }
+    }
     if generated.len() == 1 && generated[0].ends_with("/R.java") {
         stages.package = artifact_digest.content(sys.join(work,"unsigned.apk"));
         stages.java = artifact_digest.content(generated[0]);
@@ -220,16 +345,20 @@ pub fn save(state: &State, key: &str, work: &str, result: &str, generated: &Vec<
     let signed_hash = json.get(result,"sha256");
     let mut dex = stages.dex;
     let mut i = 1;
-    while i <= (str_len(dex) / 64) as i32 {
+    while !stages.kept && i <= (str_len(dex) / 64) as i32 {
         if !sys.rename(dex_path(work,"classes",i),dex_path(state.dir,"bloodroid",i)) {
             dex = "";
             break;
         }
         i += 1;
     }
+    let mut zip = stages.zip;
+    if str_len(dex) == 0 || (!stages.kept && str_len(zip) == 64 &&
+       !sys.rename(sys.join(work,"dex.zip"),sys.join(state.dir,"bloodroid.dex.zip"))) { zip = ""; }
     let mut record = String.new();
     record.push_str(json.cat("{\"inputs\":",json.quote(state.all),",\"code\":"));
     record.push_str(json.cat(json.quote(key),",\"dex\":",json.quote(dex)));
+    if str_len(zip) == 64 { record.push_str(json.cat(",\"dexZip\":",json.quote(zip),"")); }
     let backup = sys.join(work,"resources.apk");
     if generated.len() == 1 && generated[0].ends_with("/R.java") {
         let mut pkg = json.get(state.record,"resApk");
