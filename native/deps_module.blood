@@ -120,10 +120,13 @@ pub fn string(w: &mut deps_data.World, value: usize) -> usize {
 }
 
 // 0 when an Android debug consumer cannot use the variant, otherwise higher
-// is a better match. Mirrors the attributes Gradle and the Android and
-// Kotlin plugins request: usage, category, Kotlin platform, JVM
-// environment, build type and bundling.
-fn score(p: *mut u8, n: usize, attrs: usize, api: bool, platform: bool) -> usize {
+// is a better match. Mirrors what Gradle does with the attributes the
+// Android and Kotlin plugins request, most significant first: usage,
+// category, Kotlin platform, JVM environment, build type and bundling. A
+// module without the Kotlin plugin does not ask for a Kotlin platform, so
+// there a jvm variant ties with an androidJvm one and Gradle's preference
+// for plain JARs decides.
+fn score(p: *mut u8, n: usize, attrs: usize, api: bool, platform: bool, kotlin: bool) -> usize {
     let mut s: usize = 1;
     let category = member(p, n, attrs, "org.gradle.category");
     if platform {
@@ -131,34 +134,35 @@ fn score(p: *mut u8, n: usize, attrs: usize, api: bool, platform: bool) -> usize
     } else if category != 0 && !is(p, n, category, "library") { return 0; }
     if member(p, n, attrs, "org.gradle.docstype") != 0 { return 0; }
     let usage = member(p, n, attrs, "org.gradle.usage");
-    if usage == 0 { s += 1000; }
+    if usage == 0 { s += 100000; }
     else if api {
-        if is(p, n, usage, "java-api") { s += 5000; }
-        else if is(p, n, usage, "kotlin-api") || is(p, n, usage, "java-api-jars") { s += 4000; }
-        else if is(p, n, usage, "java-runtime") { s += 3000; }
-        else if is(p, n, usage, "kotlin-runtime") || is(p, n, usage, "java-runtime-jars") { s += 2000; }
+        if is(p, n, usage, "java-api") { s += 500000; }
+        else if is(p, n, usage, "kotlin-api") || is(p, n, usage, "java-api-jars") { s += 400000; }
+        else if is(p, n, usage, "java-runtime") { s += 300000; }
+        else if is(p, n, usage, "kotlin-runtime") || is(p, n, usage, "java-runtime-jars") { s += 200000; }
         else { return 0; }
     } else {
-        if is(p, n, usage, "java-runtime") { s += 5000; }
-        else if is(p, n, usage, "kotlin-runtime") || is(p, n, usage, "java-runtime-jars") { s += 4000; }
+        if is(p, n, usage, "java-runtime") { s += 500000; }
+        else if is(p, n, usage, "kotlin-runtime") || is(p, n, usage, "java-runtime-jars") { s += 400000; }
         else { return 0; }
     }
-    let kotlin = member(p, n, attrs, "org.jetbrains.kotlin.platform.type");
-    if kotlin == 0 { s += 200; }
-    else if is(p, n, kotlin, "androidJvm") { s += 300; }
-    else if is(p, n, kotlin, "jvm") { s += 200; }
+    let target = member(p, n, attrs, "org.jetbrains.kotlin.platform.type");
+    if target == 0 { s += 20000; }
+    else if is(p, n, target, "androidJvm") { s += if kotlin { 30000 } else { 20000 }; }
+    else if is(p, n, target, "jvm") { s += 20000; }
     else { return 0; }
     let environment = member(p, n, attrs, "org.gradle.jvm.environment");
-    if environment == 0 { s += 20; }
-    else if is(p, n, environment, "android") { s += 30; }
-    else if is(p, n, environment, "standard-jvm") { s += 10; }
+    if environment == 0 { s += 2000; }
+    else if is(p, n, environment, "android") { s += 3000; }
+    else if is(p, n, environment, "standard-jvm") { s += 1000; }
     else { return 0; }
     let build = member(p, n, attrs, "com.android.build.api.attributes.BuildTypeAttr");
-    if build == 0 { s += 4; }
-    else if is(p, n, build, "debug") { s += 6; }
-    else if is(p, n, build, "release") { s += 2; }
+    if build == 0 { s += 400; }
+    else if is(p, n, build, "debug") { s += 600; }
+    else if is(p, n, build, "release") { s += 200; }
     let bundling = member(p, n, attrs, "org.gradle.dependency.bundling");
-    if bundling == 0 || is(p, n, bundling, "external") { s += 1; }
+    if bundling == 0 || is(p, n, bundling, "external") { s += 10; }
+    if is(p, n, member(p, n, attrs, "org.gradle.libraryelements"), "jar") { s += 1; }
     s
 }
 
@@ -176,10 +180,10 @@ fn own(w: &mut deps_data.World, variant: usize, group: usize, name: usize) -> bo
     false
 }
 
-fn find_row(w: &mut deps_data.World, from: usize, group: usize, name: usize, kind: usize) -> usize {
+fn find_row(w: &mut deps_data.World, from: usize, group: usize, name: usize, version: usize, kind: usize) -> usize {
     let mut r = from;
     while r < w.rg.len() {
-        if w.rg[r] == group && w.rn[r] == name && (w.rf[r] & 24) == kind { return r; }
+        if w.rg[r] == group && w.rn[r] == name && w.rv[r] == version && (w.rf[r] & 24) == kind { return r; }
         r += 1;
     }
     w.rg.len()
@@ -211,10 +215,10 @@ fn entry(w: &mut deps_data.World, dep: usize, flags: usize, from: usize) {
         ex = following(p, n, ex);
     }
     let excl = if items.len() > 0 { deps_data.set_of(w, &mut items) } else { 0 };
-    let r = find_row(w, from, group, name, bits & 24);
+    // A variant can list one library at two versions. Keep both requests.
+    let r = find_row(w, from, group, name, wanted, bits & 24);
     if r < w.rg.len() {
         w.rf[r] = w.rf[r] | bits;
-        if w.rv[r] == 0 { w.rv[r] = wanted; }
         return;
     }
     deps_data.row(w, group, name, wanted, strict, bits, excl);
@@ -245,7 +249,7 @@ fn redirect(w: &mut deps_data.World, variant: usize, flags: usize, from: usize) 
     let name = string(w, member(p, n, target, "module"));
     let version = string(w, member(p, n, target, "version"));
     if group == 0 || name == 0 || version == 0 { return false; }
-    let r = find_row(w, from, group, name, 0);
+    let r = find_row(w, from, group, name, version, 0);
     if r < w.rg.len() { w.rf[r] = w.rf[r] | flags; }
     else { deps_data.row(w, group, name, version, 0, flags, 0); }
     true
@@ -322,7 +326,7 @@ pub fn load(w: &mut deps_data.World, c: usize) -> bool {
         if own(w, variant, group, name) || own(w, variant, w.cg[c], w.cn[c]) {
             k = 0;
             while k < 4 {
-                let s = score(p, n, attrs, k == 1 || k == 3, k >= 2);
+                let s = score(p, n, attrs, k == 1 || k == 3, k >= 2, w.kotlin);
                 if s > high[k] { high[k] = s; best[k] = variant; }
                 k += 1;
             }

@@ -283,7 +283,7 @@ fn transfer(w: &mut deps_data.World, work: &str, config: &mut mem.Buf, files: &m
     args.push("=https");
     args.push("--parallel");
     args.push("--parallel-max");
-    args.push("24");
+    args.push("48");
     args.push("--connect-timeout");
     args.push("10");
     args.push("--max-time");
@@ -398,24 +398,17 @@ pub fn wave(w: &mut deps_data.World) -> bool {
             if w.qstate[item] == 0 {
                 let repo = repo_for(w.qgroup[item], attempt);
                 url(&mut config, repo, w.qdir[item], w.qfile[item], "", 102, i);
-                if w.qsha[item] == 0 { url(&mut config, repo, w.qdir[item], w.qfile[item], ".sha256", 115, i); }
+                if w.qsha[item] == 0 {
+                    // Older uploads only have a SHA-1 file. Ask for both at once.
+                    url(&mut config, repo, w.qdir[item], w.qfile[item], ".sha256", 115, i);
+                    url(&mut config, repo, w.qdir[item], w.qfile[item], ".sha1", 104, i);
+                }
                 count += 1;
             }
             i += 1;
         }
         if count == 0 { break; }
         if !transfer(w, work, &mut config, &mut files, &mut sums, &mut olds) { break; }
-        // Older uploads only have a SHA-1 file next to them.
-        config.len = 0;
-        i = 0;
-        while i < todo.len() {
-            let item = todo[i];
-            if w.qstate[item] == 0 && files[i] == 200 && w.qsha[item] == 0 && sums[i] == 404 {
-                url(&mut config, repo_for(w.qgroup[item], attempt), w.qdir[item], w.qfile[item], ".sha1", 104, i);
-            }
-            i += 1;
-        }
-        if config.len > 0 && !transfer(w, work, &mut config, &mut files, &mut sums, &mut olds) { break; }
         let mut names: Vec<&str> = Vec.new();
         let mut legacy: Vec<&str> = Vec.new();
         let mut owners: Vec<usize> = Vec.new();
@@ -469,6 +462,29 @@ pub fn wave(w: &mut deps_data.World) -> bool {
                 w.qstate[item] = 1;
             }
             k += 1;
+        }
+        // Module metadata lives next to the POM. Once a repository has the
+        // POM, the other one is not asked for the module file.
+        i = 0;
+        while i < todo.len() && !deps_data.failed(w) {
+            let item = todo[i];
+            let name = w.qfile[item];
+            let np = deps_pool.ptr(name);
+            let nn = deps_pool.len(name);
+            if w.qstate[item] == 0 && files[i] == 404 && mem.ends(np, nn, ".module") {
+                w.tmp.len = 0;
+                mem.copy(&mut w.tmp, np, nn - 7);
+                mem.put(&mut w.tmp, ".pom");
+                let src = w.tmp.p;
+                let size = w.tmp.len;
+                let pom = deps_pool.intern(&mut w.pool, src, size);
+                if sys.exists(local(w, w.qdir[item], pom, "")) {
+                    w.qstate[item] = 2;
+                    let marker = local(w, w.qdir[item], name, ".absent");
+                    if sys.mkdirs(sys.parent(marker)) { sys.write(marker, ""); }
+                }
+            }
+            i += 1;
         }
         attempt += 1;
     }

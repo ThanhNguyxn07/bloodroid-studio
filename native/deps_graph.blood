@@ -6,16 +6,21 @@
 // only from a version that lost. Metadata the walk needs is downloaded
 // between passes, a whole wave at a time.
 //
+// A graph is resolved for one classpath. The runtime graph follows every
+// runtime edge. The compile graph follows what the root declares and then
+// only api edges, so a library that a dependency uses as implementation is
+// not on the compile classpath. Gradle resolves the two separately, and
+// they can select different versions unless the compile graph is aligned
+// with the runtime one (the Android plugin's default before version 9).
+//
 // A node is a project (index below the project count) or a library. Reach
-// bits say how it is used: 1 runtime, 2 compile, and 4 or 8 for the same as
-// a platform (BOM). A library reached only through api edges of its
-// consumers is on the compile classpath, one reached through
-// implementation edges is runtime only.
+// bits say how it is used: 1 as a library, 4 as a platform (BOM) and 16 as
+// an enforced platform.
 pub struct Graph {
     pub sel: Vec<usize>,
     pub before: Vec<usize>,
-    pub want_r: Vec<usize>,
-    pub want_c: Vec<usize>,
+    pub want: Vec<usize>,
+    pub floor: Vec<usize>,
     pub strict: Vec<usize>,
     pub forced: Vec<usize>,
     pub fixed: Vec<usize>,
@@ -29,11 +34,11 @@ pub struct Graph {
     pub km: Vec<usize>,
     pub kv: Vec<usize>,
     pub ks: Vec<usize>,
-    pub kd: Vec<usize>,
     pub kf: Vec<usize>,
     pub ranges: deps_pool.Map,
     pub projects: usize,
     pub root: usize,
+    pub compile: bool,
     pub waiting: bool,
     pub passes: usize,
     pub all: usize,
@@ -44,15 +49,15 @@ fn column() -> Vec<usize> {
     v
 }
 
-pub fn graph(w: &mut deps_data.World, root: usize) -> Graph {
+pub fn graph(w: &mut deps_data.World, root: usize, compile: bool) -> Graph {
     let mut items: Vec<usize> = Vec.new();
     items.push(deps_data.exclusion(w, 0, 0));
     let all = deps_data.set_of(w, &mut items);
     Graph {
-        sel: column(), before: column(), want_r: column(), want_c: column(), strict: column(), forced: column(),
+        sel: column(), before: column(), want: column(), floor: column(), strict: column(), forced: column(),
         fixed: column(), seen: column(), reach: column(), ctx: column(), queued: column(), queue: column(),
-        order: column(), km: column(), kv: column(), ks: column(), kd: column(), kf: column(),
-        ranges: deps_pool.map(), projects: w.pk.len(), root: root, waiting: false, passes: 0, all: all,
+        order: column(), km: column(), kv: column(), ks: column(), kf: column(),
+        ranges: deps_pool.map(), projects: w.pk.len(), root: root, compile: compile, waiting: false, passes: 0, all: all,
     }
 }
 
@@ -72,8 +77,8 @@ fn sized(w: &mut deps_data.World, g: &mut Graph) {
     let modules = w.mg.len();
     grow(&mut g.sel, modules);
     grow(&mut g.before, modules);
-    grow(&mut g.want_r, modules);
-    grow(&mut g.want_c, modules);
+    grow(&mut g.want, modules);
+    grow(&mut g.floor, modules);
     grow(&mut g.strict, modules);
     grow(&mut g.forced, modules);
     grow(&mut g.fixed, modules);
@@ -151,7 +156,7 @@ fn requested(w: &mut deps_data.World, g: &mut Graph, group: usize, name: usize, 
     listed(w, g, group, name, version)
 }
 
-fn edge(w: &mut deps_data.World, g: &mut Graph, r: usize, dims: usize, context: usize, enforced: bool) {
+fn edge(w: &mut deps_data.World, g: &mut Graph, r: usize, context: usize, enforced: bool) {
     let flags = w.rf[r];
     if (flags & 256) != 0 { return; }
     if (flags & 128) != 0 {
@@ -164,7 +169,7 @@ fn edge(w: &mut deps_data.World, g: &mut Graph, r: usize, dims: usize, context: 
         let mut inner = deps_data.set_union(w, context, w.rx[r]);
         inner = deps_data.set_union(w, inner, w.pexcl[target]);
         if (flags & 64) != 0 { inner = g.all; }
-        visit(w, g, target, dims, inner);
+        visit(w, g, target, 1, inner);
         return;
     }
     let group = w.rg[r];
@@ -177,21 +182,19 @@ fn edge(w: &mut deps_data.World, g: &mut Graph, r: usize, dims: usize, context: 
         g.km.push(m);
         g.kv.push(version);
         g.ks.push(w.rs[r]);
-        g.kd.push(dims);
         g.kf.push(if enforced || (flags & 32) != 0 { 1 } else { 0 });
         return;
     }
     if deps_data.excluded(w, context, group, name) { return; }
-    g.seen[m] = g.seen[m] | dims;
-    if (dims & 1) != 0 { g.want_r[m] = deps_version.higher(g.want_r[m], version); }
-    else { g.want_c[m] = deps_version.higher(g.want_c[m], version); }
+    g.seen[m] = 1;
+    g.want[m] = deps_version.higher(g.want[m], version);
     if w.rs[r] != 0 { g.strict[m] = deps_version.higher(g.strict[m], w.rs[r]); }
     if g.sel[m] == 0 { g.sel[m] = version; }
     if g.sel[m] == 0 { return; }
-    let mut bits = dims;
+    let mut bits: usize = 1;
     if (flags & 16) != 0 {
-        bits = dims * 4;
-        if (flags & 32) != 0 { bits = bits | 16; }
+        bits = 4;
+        if (flags & 32) != 0 { bits = 20; }
     }
     let inner = if (flags & 64) != 0 { g.all } else { deps_data.set_union(w, context, w.rx[r]) };
     visit(w, g, g.projects + m, bits, inner);
@@ -226,19 +229,18 @@ fn load(w: &mut deps_data.World, ps: &mut deps_pom.Poms, c: usize) -> bool {
     done
 }
 
-fn rows(w: &mut deps_data.World, g: &mut Graph, from: usize, to: usize, runtime: bool, compile: bool, context: usize, enforced: bool) {
+fn rows(w: &mut deps_data.World, g: &mut Graph, from: usize, to: usize, need: usize, context: usize, enforced: bool) {
     let mut r = from;
     while r < to {
-        let flags = w.rf[r];
-        let mut dims: usize = 0;
-        if runtime && (flags & 1) != 0 { dims = dims | 1; }
-        if compile && (flags & 4) != 0 { dims = dims | 2; }
-        if dims != 0 { edge(w, g, r, dims, context, enforced); }
+        if (w.rf[r] & need) != 0 { edge(w, g, r, context, enforced); }
         r += 1;
     }
 }
 
 fn walk(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) {
+    // What a consumer sees of a dependency: its runtime rows, or the rows
+    // it exports to compilation.
+    let seen: usize = if g.compile { 4 } else { 1 };
     let mut head: usize = 0;
     while head < g.queue.len() && !deps_data.failed(w) {
         let node = g.queue[head];
@@ -247,20 +249,9 @@ fn walk(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) {
         let bits = g.reach[node];
         let context = g.ctx[node] - 1;
         if node < g.projects {
-            let mut r = w.prow[node];
-            while r < w.prow_end[node] {
-                let flags = w.rf[r];
-                let mut dims: usize = 0;
-                if node == g.root {
-                    // The root compiles against everything it declares.
-                    dims = flags & 3;
-                } else {
-                    if (bits & 1) != 0 && (flags & 1) != 0 { dims = dims | 1; }
-                    if (bits & 2) != 0 && (flags & 4) != 0 { dims = dims | 2; }
-                }
-                if dims != 0 { edge(w, g, r, dims, context, (flags & 48) == 48); }
-                r += 1;
-            }
+            // The root compiles against everything it declares.
+            let need: usize = if node == g.root && g.compile { 2 } else { seen };
+            rows(w, g, w.prow[node], w.prow_end[node], need, context, false);
             continue;
         }
         let m = node - g.projects;
@@ -268,13 +259,11 @@ fn walk(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) {
         let c = deps_data.component(w, w.mg[m], w.mn[m], g.sel[m]);
         if !load(w, ps, c) { g.waiting = true; continue; }
         if w.cstate[c] != 2 { continue; }
-        if (bits & 3) != 0 {
-            rows(w, g, w.crow[c], w.crow_end[c], (bits & 1) != 0, (bits & 2) != 0, context, false);
-        }
-        if (bits & 12) != 0 {
+        if (bits & 1) != 0 { rows(w, g, w.crow[c], w.crow_end[c], seen, context, false); }
+        if (bits & 4) != 0 {
             let enforced = (bits & 16) != 0;
-            rows(w, g, w.crow[c], w.crow_end[c], (bits & 4) != 0, (bits & 8) != 0, context, enforced);
-            rows(w, g, w.cplat[c], w.cplat_end[c], (bits & 4) != 0, (bits & 8) != 0, context, enforced);
+            rows(w, g, w.crow[c], w.crow_end[c], seen, context, enforced);
+            rows(w, g, w.cplat[c], w.cplat_end[c], seen, context, enforced);
         }
     }
 }
@@ -282,8 +271,7 @@ fn walk(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) {
 // One pass. True when the selection changed or metadata is still missing.
 fn pass(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool {
     sized(w, g);
-    zero(&mut g.want_r);
-    zero(&mut g.want_c);
+    zero(&mut g.want);
     zero(&mut g.strict);
     zero(&mut g.forced);
     zero(&mut g.seen);
@@ -295,11 +283,10 @@ fn pass(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool 
     g.km.clear();
     g.kv.clear();
     g.ks.clear();
-    g.kd.clear();
     g.kf.clear();
     g.waiting = false;
     let root_context = w.pexcl[g.root];
-    visit(w, g, g.root, 3, root_context);
+    visit(w, g, g.root, 1, root_context);
     walk(w, ps, g);
     sized(w, g);
     // A constraint only matters for a library that is in the graph.
@@ -307,8 +294,7 @@ fn pass(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool 
     while k < g.km.len() {
         let m = g.km[k];
         if g.seen[m] != 0 {
-            if (g.kd[k] & 1) != 0 { g.want_r[m] = deps_version.higher(g.want_r[m], g.kv[k]); }
-            else { g.want_c[m] = deps_version.higher(g.want_c[m], g.kv[k]); }
+            g.want[m] = deps_version.higher(g.want[m], g.kv[k]);
             if g.ks[k] != 0 { g.strict[m] = deps_version.higher(g.strict[m], g.ks[k]); }
             if g.kf[k] != 0 { g.forced[m] = deps_version.higher(g.forced[m], g.kv[k]); }
         }
@@ -319,8 +305,7 @@ fn pass(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool 
     while m < g.sel.len() {
         let mut chosen: usize = 0;
         if g.seen[m] != 0 {
-            chosen = if (g.seen[m] & 1) != 0 { g.want_r[m] } else { g.want_c[m] };
-            if chosen == 0 { chosen = deps_version.higher(g.want_r[m], g.want_c[m]); }
+            chosen = deps_version.higher(g.want[m], g.floor[m]);
             if g.strict[m] != 0 { chosen = g.strict[m]; }
             if g.forced[m] != 0 { chosen = g.forced[m]; }
             if g.fixed[m] != 0 { chosen = g.fixed[m]; }
@@ -379,45 +364,62 @@ pub fn selected(w: &mut deps_data.World, g: &mut Graph, i: usize) -> usize {
     deps_data.component(w, w.mg[m], w.mn[m], g.sel[m])
 }
 
-// Download the artifacts of the final graph and check every file used.
-pub fn artifacts(w: &mut deps_data.World, g: &mut Graph) -> bool {
+// Use the versions another graph selected as lower bounds, which is how the
+// Android plugin aligns the compile classpath with the runtime one.
+pub fn align(w: &mut deps_data.World, g: &mut Graph, other: &mut Graph) {
+    sized(w, g);
+    let mut m: usize = 0;
+    while m < other.sel.len() && m < g.floor.len() {
+        g.floor[m] = other.sel[m];
+        m += 1;
+    }
+}
+
+// True for a reached node that is a library with an artifact.
+pub fn library(w: &mut deps_data.World, g: &mut Graph, i: usize) -> bool {
+    let node = g.order[i];
+    if node < g.projects || (g.reach[node] & 1) == 0 { return false; }
+    let c = selected(w, g, i);
+    w.ckind[c] != 0
+}
+
+// Queue the artifacts of the final graph. The caller runs the wave.
+pub fn want(w: &mut deps_data.World, g: &mut Graph) {
     let mut i: usize = 0;
     while i < g.order.len() {
-        let node = g.order[i];
-        if node >= g.projects && (g.reach[node] & 3) != 0 {
+        if library(w, g, i) {
             let c = selected(w, g, i);
-            if w.ckind[c] != 0 {
-                let state = deps_fetch.have(w, w.cfdir[c], w.cfile[c]);
-                if state == 0 { deps_fetch.want(w, w.cfdir[c], w.cfile[c], w.cg[c], w.csha[c]); }
+            if deps_fetch.have(w, w.cfdir[c], w.cfile[c]) == 0 {
+                deps_fetch.want(w, w.cfdir[c], w.cfile[c], w.cg[c], w.csha[c]);
             }
         }
         i += 1;
     }
-    if deps_data.failed(w) || !deps_fetch.wave(w) { return false; }
-    i = 0;
-    while i < g.order.len() {
-        let node = g.order[i];
-        if node >= g.projects && (g.reach[node] & 3) != 0 {
+}
+
+// After the wave: every artifact is present and is the file its metadata
+// names. The caller then verifies all files of the run against their pins.
+pub fn check(w: &mut deps_data.World, g: &mut Graph) -> bool {
+    let mut i: usize = 0;
+    while i < g.order.len() && !deps_data.failed(w) {
+        if library(w, g, i) {
             let c = selected(w, g, i);
-            if w.ckind[c] != 0 {
-                if deps_fetch.have(w, w.cfdir[c], w.cfile[c]) != 1 {
-                    if !deps_data.failed(w) {
-                        deps_data.fail(w, deps_data.coordinate(w, c), " – artifact not found in Google Maven or Maven Central");
-                    }
+            if deps_fetch.have(w, w.cfdir[c], w.cfile[c]) != 1 {
+                if !deps_data.failed(w) {
+                    deps_data.fail(w, deps_data.coordinate(w, c), " – artifact not found in Google Maven or Maven Central");
+                }
+                return false;
+            }
+            if w.csha[c] != 0 {
+                let pin = sys.read(deps_fetch.local(w, w.cfdir[c], w.cfile[c], ".sha256"), 65);
+                if !str_eq(pin, deps_pool.text(w.csha[c])) {
+                    deps_data.fail(w, deps_data.coordinate(w, c), " – artifact does not match its module metadata");
                     return false;
                 }
-                // A module-declared digest must match the pin of the cached file.
-                if w.csha[c] != 0 {
-                    let pin = sys.read(deps_fetch.local(w, w.cfdir[c], w.cfile[c], ".sha256"), 65);
-                    if !str_eq(pin, deps_pool.text(w.csha[c])) {
-                        deps_data.fail(w, deps_data.coordinate(w, c), " – artifact does not match its module metadata");
-                        return false;
-                    }
-                }
-                deps_fetch.used(w, w.cfdir[c], w.cfile[c]);
             }
+            deps_fetch.used(w, w.cfdir[c], w.cfile[c]);
         }
         i += 1;
     }
-    deps_fetch.verify(w)
+    !deps_data.failed(w)
 }

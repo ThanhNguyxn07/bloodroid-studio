@@ -11,6 +11,8 @@ mod deps_module;
 mod deps_graph;
 mod deps_catalog;
 mod deps_model;
+mod deps_aar;
+mod deps_dex;
 
 bridge "C" Directory {
     fn faccessat(fd: i32, path: *const u8, mode: i32, flags: i32) -> i32;
@@ -370,12 +372,12 @@ fn resolve() -> &str {
     w.prow_end[project] = w.rg.len();
     if w.prow_end[project] > w.prow[project] && !cache(&mut w) { return fallback("unsafe or unavailable dependency cache"); }
     let mut ps = deps_pom.poms();
-    let mut g = deps_graph.graph(&mut w,project);
+    let mut g = deps_graph.graph(&mut w,project,false);
     if !deps_graph.resolve(&mut w,&mut ps,&mut g) { return fallback(mem.text(&mut w.error)); }
     // Do not download any JAR until the entire graph is supported.
     let mut i: usize = 0;
     while i < g.order.len() {
-        if g.order[i] >= g.projects && (g.reach[g.order[i]] & 3) != 0 {
+        if deps_graph.library(&mut w,&mut g,i) {
             let c = deps_graph.selected(&mut w,&mut g,i);
             if w.ckind[c] == 2 {
                 return fallback(str_concat(deps_data.coordinate(&mut w,c)," is an Android library (AAR), which this direct build cannot merge yet"));
@@ -383,19 +385,20 @@ fn resolve() -> &str {
         }
         i += 1;
     }
-    if !deps_graph.artifacts(&mut w,&mut g) { return fallback(mem.text(&mut w.error)); }
+    deps_graph.want(&mut w,&mut g);
+    if !deps_fetch.wave(&mut w) || !deps_graph.check(&mut w,&mut g) || !deps_fetch.verify(&mut w) {
+        return fallback(mem.text(&mut w.error));
+    }
     let mut jars: Vec<&str> = Vec.new();
     i = 0;
     while i < g.order.len() {
-        if g.order[i] >= g.projects && (g.reach[g.order[i]] & 3) != 0 {
+        if deps_graph.library(&mut w,&mut g,i) {
             let c = deps_graph.selected(&mut w,&mut g,i);
-            if w.ckind[c] == 1 {
-                let file = deps_fetch.local(&mut w,w.cfdir[c],w.cfile[c],"");
-                if !class_jar(file) {
-                    return fallback(str_concat(deps_data.coordinate(&mut w,c)," has unsupported JAR contents or unzip is unavailable"));
-                }
-                jars.push(file);
+            let file = deps_fetch.local(&mut w,w.cfdir[c],w.cfile[c],"");
+            if !class_jar(file) {
+                return fallback(str_concat(deps_data.coordinate(&mut w,c)," has unsupported JAR contents or unzip is unavailable"));
             }
+            jars.push(file);
         }
         i += 1;
     }
@@ -412,6 +415,16 @@ fn flag(out: &mut mem.Buf, name: &str, value: bool) {
     mem.put(out,if value { "true" } else { "false" });
 }
 
+// A file or directory of an unpacked Android library, when it has one.
+fn part(out: &mut mem.Buf, dir: &str, key: &str, name: &str, folder: bool) {
+    let path = sys.join(dir,name);
+    if sys.is_link(path) || (folder && !sys.is_dir(path)) || (!folder && !sys.is_file(path)) { return; }
+    mem.put(out,",\"");
+    mem.put(out,key);
+    mem.put(out,"\":");
+    text(out,path);
+}
+
 fn refused(w: &mut deps_data.World) -> &str {
     let mut out = mem.new(1024);
     mem.put(&mut out,"{\"ok\":false,\"error\":");
@@ -420,6 +433,126 @@ fn refused(w: &mut deps_data.World) -> &str {
     text(&mut out,mem.text(&mut w.log));
     mem.put(&mut out,"}");
     mem.text(&mut out)
+}
+
+fn listed(list: &mut mem.Buf, path: &str) {
+    if list.len > 0 { mem.push(list,44); }
+    text(list,path);
+}
+
+// Mark what each graph reached: 1 runtime, 2 compile, 4 as a library.
+fn reached(w: &mut deps_data.World, g: &mut deps_graph.Graph, bit: usize, components: &mut deps_pool.Map, projects: &mut deps_pool.Map) {
+    let mut i: usize = 0;
+    while i < g.order.len() {
+        let node = g.order[i];
+        if node < g.projects {
+            deps_pool.put(projects,w.pk[node],deps_pool.get(&*projects,w.pk[node]) | bit);
+        } else {
+            let c = deps_graph.selected(w,g,i);
+            let key = deps_pool.triple(&mut w.pool,w.cg[c],w.cn[c],w.cv[c]);
+            let mut bits = deps_pool.get(&*components,key) | bit;
+            if (g.reach[node] & 1) != 0 { bits = bits | 4; }
+            deps_pool.put(components,key,bits);
+        }
+        i += 1;
+    }
+}
+
+struct Answer {
+    out: mem.Buf,
+    runtime: mem.Buf,
+    compile: mem.Buf,
+    projects: mem.Buf,
+    count: usize,
+    fetch: bool,
+    unpack: bool,
+}
+
+// Write the nodes of one graph that an earlier graph has not written.
+fn nodes(w: &mut deps_data.World, g: &mut deps_graph.Graph, a: &mut Answer, components: &mut deps_pool.Map,
+         projects: &mut deps_pool.Map, unpacked: &mut deps_aar.Aars, dexed: &mut deps_dex.Dex) {
+    let mut i: usize = 0;
+    while i < g.order.len() {
+        let node = g.order[i];
+        if node < g.projects {
+            let bits = deps_pool.get(&*projects,w.pk[node]);
+            if (bits & 8) == 0 {
+                deps_pool.put(projects,w.pk[node],bits | 8);
+                if a.projects.len > 0 { mem.push(&mut a.projects,44); }
+                mem.put(&mut a.projects,"{\"path\":");
+                text(&mut a.projects,deps_pool.text(w.pk[node]));
+                flag(&mut a.projects,",\"runtime\":",(bits & 1) != 0);
+                flag(&mut a.projects,",\"compile\":",(bits & 2) != 0);
+                mem.put(&mut a.projects,"}");
+            }
+            i += 1;
+            continue;
+        }
+        let c = deps_graph.selected(w,g,i);
+        let key = deps_pool.triple(&mut w.pool,w.cg[c],w.cn[c],w.cv[c]);
+        let bits = deps_pool.get(&*components,key);
+        i += 1;
+        if (bits & 8) != 0 { continue; }
+        deps_pool.put(components,key,bits | 8);
+        if a.count > 0 { mem.push(&mut a.out,44); }
+        a.count += 1;
+        let library = (bits & 4) != 0 && w.ckind[c] != 0;
+        mem.put(&mut a.out,"\n{\"id\":");
+        text(&mut a.out,deps_pool.text(key));
+        mem.put(&mut a.out,",\"kind\":");
+        text(&mut a.out,if !library { "none" } else if w.ckind[c] == 2 { "aar" } else { "jar" });
+        flag(&mut a.out,",\"runtime\":",(bits & 1) != 0);
+        flag(&mut a.out,",\"compile\":",(bits & 2) != 0);
+        flag(&mut a.out,",\"platform\":",(bits & 4) == 0);
+        mem.put(&mut a.out,",\"metadata\":");
+        text(&mut a.out,if w.cmeta[c] == 2 { "module" } else { "pom" });
+        if w.cvariant[c] != 0 {
+            mem.put(&mut a.out,",\"variant\":");
+            text(&mut a.out,deps_pool.text(w.cvariant[c]));
+        }
+        if library && a.fetch {
+            let file = deps_fetch.local(w,w.cfdir[c],w.cfile[c],"");
+            let digest = sys.read(str_concat(file,".sha256"),65);
+            mem.put(&mut a.out,",\"file\":");
+            text(&mut a.out,file);
+            mem.put(&mut a.out,",\"sha256\":");
+            text(&mut a.out,digest);
+            mem.put(&mut a.out,",\"repository\":");
+            text(&mut a.out,sys.read(str_concat(file,".origin"),16));
+            let mut inside: Vec<&str> = Vec.new();
+            if w.ckind[c] == 1 {
+                inside.push(file);
+                if (bits & 1) != 0 { deps_dex.add(dexed,file,digest); }
+            } else if a.unpack {
+                let dir = deps_aar.dir(unpacked,w,c);
+                deps_aar.jars(dir,&mut inside);
+                mem.put(&mut a.out,",\"aar\":{\"dir\":");
+                text(&mut a.out,dir);
+                part(&mut a.out,dir,"manifest","AndroidManifest.xml",false);
+                part(&mut a.out,dir,"res","res",true);
+                part(&mut a.out,dir,"rtxt","R.txt",false);
+                part(&mut a.out,dir,"proguard","proguard.txt",false);
+                part(&mut a.out,dir,"jni","jni",true);
+                part(&mut a.out,dir,"assets","assets",true);
+                mem.put(&mut a.out,",\"jars\":[");
+                let mut j: usize = 0;
+                while j < inside.len() {
+                    if j > 0 { mem.push(&mut a.out,44); }
+                    text(&mut a.out,inside[j]);
+                    if (bits & 1) != 0 { deps_dex.add(dexed,inside[j],json.cat(digest,"-",int_to_string(j as i32))); }
+                    j += 1;
+                }
+                mem.put(&mut a.out,"]}");
+            }
+            let mut j: usize = 0;
+            while j < inside.len() {
+                if (bits & 1) != 0 { listed(&mut a.runtime,inside[j]); }
+                if (bits & 2) != 0 { listed(&mut a.compile,inside[j]); }
+                j += 1;
+            }
+        }
+        mem.put(&mut a.out,"}");
+    }
 }
 
 // Full graphs for a project model. Every path in the answer is a verified
@@ -438,96 +571,93 @@ fn graph(request: &str) -> &str {
     let options = deps_model.read(&mut w,if root.starts_with("/") { root } else { "" });
     if deps_data.failed(&mut w) { return refused(&mut w); }
     let mut ps = deps_pom.poms();
-    let mut g = deps_graph.graph(&mut w,options.root);
+    let mut runtime = deps_graph.graph(&mut w,options.root,false);
+    let mut compile = deps_graph.graph(&mut w,options.root,true);
     let mut f: usize = 0;
     while f < options.fg.len() {
-        deps_graph.force(&mut w,&mut g,options.fg[f],options.fa[f],options.fv[f]);
+        deps_graph.force(&mut w,&mut runtime,options.fg[f],options.fa[f],options.fv[f]);
+        deps_graph.force(&mut w,&mut compile,options.fg[f],options.fa[f],options.fv[f]);
         f += 1;
     }
-    if !deps_graph.resolve(&mut w,&mut ps,&mut g) { return refused(&mut w); }
-    if fetch && !deps_graph.artifacts(&mut w,&mut g) { return refused(&mut w); }
-    if !fetch && !deps_fetch.verify(&mut w) { return refused(&mut w); }
-    let mut out = mem.new(262144);
-    let mut runtime = mem.new(65536);
-    let mut compile = mem.new(65536);
-    let mut projects = mem.new(4096);
-    mem.put(&mut out,"{\"ok\":true,\"components\":[");
-    let mut count: usize = 0;
-    let mut i: usize = 0;
-    while i < g.order.len() {
-        let node = g.order[i];
-        let bits = g.reach[node];
-        if node < g.projects {
-            if projects.len > 0 { mem.push(&mut projects,44); }
-            mem.put(&mut projects,"{\"path\":");
-            text(&mut projects,deps_pool.text(w.pk[node]));
-            flag(&mut projects,",\"runtime\":",(bits & 1) != 0);
-            flag(&mut projects,",\"compile\":",(bits & 2) != 0);
-            mem.put(&mut projects,"}");
-        } else {
-            let c = deps_graph.selected(&mut w,&mut g,i);
-            if count > 0 { mem.push(&mut out,44); }
-            count += 1;
-            mem.put(&mut out,"\n{\"id\":");
-            text(&mut out,deps_data.coordinate(&mut w,c));
-            mem.put(&mut out,",\"kind\":");
-            let library = (bits & 3) != 0;
-            text(&mut out,if !library || w.ckind[c] == 0 { "none" } else if w.ckind[c] == 2 { "aar" } else { "jar" });
-            flag(&mut out,",\"runtime\":",(bits & 5) != 0);
-            flag(&mut out,",\"compile\":",(bits & 10) != 0);
-            flag(&mut out,",\"platform\":",(bits & 12) != 0);
-            mem.put(&mut out,",\"metadata\":");
-            text(&mut out,if w.cmeta[c] == 2 { "module" } else { "pom" });
-            if w.cvariant[c] != 0 {
-                mem.put(&mut out,",\"variant\":");
-                text(&mut out,deps_pool.text(w.cvariant[c]));
-            }
-            if library && w.ckind[c] != 0 && fetch {
-                let file = deps_fetch.local(&mut w,w.cfdir[c],w.cfile[c],"");
-                mem.put(&mut out,",\"file\":");
-                text(&mut out,file);
-                mem.put(&mut out,",\"sha256\":");
-                text(&mut out,sys.read(str_concat(file,".sha256"),65));
-                mem.put(&mut out,",\"repository\":");
-                text(&mut out,sys.read(str_concat(file,".origin"),16));
-                if w.ckind[c] == 1 {
-                    if (bits & 1) != 0 {
-                        if runtime.len > 0 { mem.push(&mut runtime,44); }
-                        text(&mut runtime,file);
-                    }
-                    if (bits & 2) != 0 {
-                        if compile.len > 0 { mem.push(&mut compile,44); }
-                        text(&mut compile,file);
-                    }
-                }
-            }
-            mem.put(&mut out,"}");
+    if !deps_graph.resolve(&mut w,&mut ps,&mut runtime) { return refused(&mut w); }
+    if options.consistent { deps_graph.align(&mut w,&mut compile,&mut runtime); }
+    if !deps_graph.resolve(&mut w,&mut ps,&mut compile) { return refused(&mut w); }
+    let resolved = sys.now_ms();
+    if fetch {
+        deps_graph.want(&mut w,&mut runtime);
+        deps_graph.want(&mut w,&mut compile);
+        if !deps_fetch.wave(&mut w) || !deps_graph.check(&mut w,&mut runtime) || !deps_graph.check(&mut w,&mut compile) {
+            return refused(&mut w);
         }
-        i += 1;
     }
-    mem.put(&mut out,"],\n\"projects\":[");
-    mem.copy(&mut out,projects.p,projects.len);
-    mem.put(&mut out,"],\n\"runtime\":[");
-    mem.copy(&mut out,runtime.p,runtime.len);
-    mem.put(&mut out,"],\n\"compile\":[");
-    mem.copy(&mut out,compile.p,compile.len);
-    mem.put(&mut out,"],\n\"stats\":{\"components\":");
-    mem.number(&mut out,count);
-    mem.put(&mut out,",\"downloaded\":");
-    mem.number(&mut out,w.downloads);
-    mem.put(&mut out,",\"cached\":");
-    mem.number(&mut out,w.hits);
-    mem.put(&mut out,",\"passes\":");
-    mem.number(&mut out,g.passes);
-    mem.put(&mut out,",\"ms\":");
-    mem.number(&mut out,(sys.now_ms() - start) as usize);
-    mem.put(&mut out,",\"peakRssMiB\":");
-    mem.number(&mut out,mem.resident());
-    mem.put(&mut out,"},\n\"log\":");
-    summary(&mut w,&mut g,start);
-    text(&mut out,mem.text(&mut w.log));
-    mem.put(&mut out,"}");
-    mem.text(&mut out)
+    if !deps_fetch.verify(&mut w) { return refused(&mut w); }
+    let verified = sys.now_ms();
+    let mut unpacked = deps_aar.aars();
+    let mut dexed = deps_dex.dex();
+    if fetch && options.unpack {
+        if !deps_aar.unpack(&mut w,&mut runtime,&mut unpacked) || !deps_aar.unpack(&mut w,&mut compile,&mut unpacked) {
+            return refused(&mut w);
+        }
+    }
+    let unpacking = sys.now_ms();
+    let mut components = deps_pool.map();
+    let mut projects = deps_pool.map();
+    reached(&mut w,&mut runtime,1,&mut components,&mut projects);
+    reached(&mut w,&mut compile,2,&mut components,&mut projects);
+    let mut a = Answer { out: mem.new(262144), runtime: mem.new(65536), compile: mem.new(65536),
+        projects: mem.new(4096), count: 0, fetch: fetch, unpack: options.unpack };
+    mem.put(&mut a.out,"{\"ok\":true,\"components\":[");
+    nodes(&mut w,&mut runtime,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed);
+    nodes(&mut w,&mut compile,&mut a,&mut components,&mut projects,&mut unpacked,&mut dexed);
+    mem.put(&mut a.out,"],\n\"projects\":[");
+    mem.copy(&mut a.out,a.projects.p,a.projects.len);
+    mem.put(&mut a.out,"],\n\"runtime\":[");
+    mem.copy(&mut a.out,a.runtime.p,a.runtime.len);
+    mem.put(&mut a.out,"],\n\"compile\":[");
+    mem.copy(&mut a.out,a.compile.p,a.compile.len);
+    mem.put(&mut a.out,"]");
+    let mut dexing: i64 = 0;
+    if options.predex && fetch {
+        if !deps_dex.run(&mut w,&mut dexed,options.min_sdk) { return refused(&mut w); }
+        dexing = sys.now_ms() - unpacking;
+        mem.put(&mut a.out,",\n\"dex\":[");
+        let mut d: usize = 0;
+        while d < dexed.jars.len() {
+            if d > 0 { mem.push(&mut a.out,44); }
+            mem.put(&mut a.out,"\n{\"jar\":");
+            text(&mut a.out,dexed.jars[d]);
+            mem.put(&mut a.out,",\"dex\":");
+            text(&mut a.out,dexed.outs[d]);
+            mem.put(&mut a.out,"}");
+            d += 1;
+        }
+        mem.put(&mut a.out,"]");
+    }
+    mem.put(&mut a.out,",\n\"stats\":{\"components\":");
+    mem.number(&mut a.out,a.count);
+    mem.put(&mut a.out,",\"downloaded\":");
+    mem.number(&mut a.out,w.downloads);
+    mem.put(&mut a.out,",\"cached\":");
+    mem.number(&mut a.out,w.hits);
+    mem.put(&mut a.out,",\"passes\":");
+    mem.number(&mut a.out,runtime.passes + compile.passes);
+    mem.put(&mut a.out,",\"resolveMs\":");
+    mem.number(&mut a.out,(resolved - start) as usize);
+    mem.put(&mut a.out,",\"artifactMs\":");
+    mem.number(&mut a.out,(verified - resolved) as usize);
+    mem.put(&mut a.out,",\"unpackMs\":");
+    mem.number(&mut a.out,(unpacking - verified) as usize);
+    mem.put(&mut a.out,",\"dexMs\":");
+    mem.number(&mut a.out,dexing as usize);
+    mem.put(&mut a.out,",\"ms\":");
+    mem.number(&mut a.out,(sys.now_ms() - start) as usize);
+    mem.put(&mut a.out,",\"peakRssMiB\":");
+    mem.number(&mut a.out,mem.resident());
+    mem.put(&mut a.out,"},\n\"log\":");
+    summary(&mut w,&mut runtime,start);
+    text(&mut a.out,mem.text(&mut w.log));
+    mem.put(&mut a.out,"}");
+    mem.text(&mut a.out)
 }
 
 fn main() -> i32 {

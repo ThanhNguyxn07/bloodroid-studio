@@ -5,6 +5,9 @@
 //  "variant":{"buildType":"debug","flavors":["demo"]},
 //  "catalog":"gradle/libs.versions.toml",
 //  "force":["group:name:version"],
+//  "kotlin":true,                 the root applies the Kotlin plugin (default)
+//  "consistentResolution":true,   compile versions follow runtime (default,
+//                                 as the Android plugin did before 9.0)
 //  "modules":{":app":{"exclude":[{"group":"g","module":"m"}],
 //    "dependencies":[
 //      {"scope":"implementation","module":"group:name:version"},
@@ -22,6 +25,7 @@ pub struct Options {
     pub unpack: bool,
     pub predex: bool,
     pub min_sdk: usize,
+    pub consistent: bool,
     pub fg: Vec<usize>,
     pub fa: Vec<usize>,
     pub fv: Vec<usize>,
@@ -226,7 +230,7 @@ fn dependency(w: &mut deps_data.World, o: &mut Options, cat: &mut deps_catalog.C
 
 // Read the request in w.buf into projects and rows.
 pub fn read(w: &mut deps_data.World, project_root: &str) -> Options {
-    let mut o = Options { root: 0, unpack: true, predex: false, min_sdk: 24,
+    let mut o = Options { root: 0, unpack: true, predex: false, min_sdk: 24, consistent: true,
         fg: Vec.new(), fa: Vec.new(), fv: Vec.new(), prefixes: Vec.new() };
     let p = w.buf.p;
     let n = w.buf.len;
@@ -239,6 +243,8 @@ pub fn read(w: &mut deps_data.World, project_root: &str) -> Options {
     if deps_pool.byte(p, n, deps_module.top(p, n, top, "unpack")) == 102 { o.unpack = false; }
     if deps_pool.byte(p, n, deps_module.top(p, n, top, "predex")) == 116 { o.predex = true; }
     if deps_pool.byte(p, n, deps_module.top(p, n, top, "offline")) == 116 { w.offline = true; }
+    if deps_pool.byte(p, n, deps_module.top(p, n, top, "kotlin")) == 102 { w.kotlin = false; }
+    if deps_pool.byte(p, n, deps_module.top(p, n, top, "consistentResolution")) == 102 { o.consistent = false; }
     let sdk = deps_module.top(p, n, top, "minSdk");
     if sdk != 0 && deps_pool.digit(deps_pool.byte(p, n, sdk)) {
         o.min_sdk = mem.decimal(p, sdk, deps_module.skip(p, n, sdk));
