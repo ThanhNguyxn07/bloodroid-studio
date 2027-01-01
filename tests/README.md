@@ -13,6 +13,7 @@ Build the Blood workers from the repository root first. Run `npm test` for the N
 | Welcome, USB, guest controls, setup, cancellation, review and retry | `onboarding.test.cjs`, `native-setup.test.cjs`, `terms.test.cjs`, `sdk-paths.test.cjs`, `../native/tools.test.cjs` |
 | Java and Kotlin templates, explicit build trust, signing, caching, failures and dependency handling | `native-deploy.test.cjs`, `native-setup.test.cjs`, `deps.test.cjs`, `../native/builder.test.cjs` |
 | Device selection, screen input, PID filtering, AVDs, debugger breakpoints and cleanup | `native-device.test.cjs`, `native-deploy.test.cjs` |
+| Live Logcat: parsing, filter syntax, PID tracking, fixed memory, idle CPU, pause, device loss, virtualized panel | `logcat-worker.test.cjs`, `logcat-bridge.test.cjs`, `logcat-panel.test.cjs`, `logcat-desktop.cjs` |
 | Packaged launch, preload isolation, actual editor to disk, import and build | `acceptance.cjs`, `electron-smoke.cjs`, `installer.test.cjs` |
 
 The desktop boundary is now IPC. The router suites launch native executables with scoped temporary projects and session directories. Browser-only tests intercept requests locally. Onboarding and workspace UI tests supply simulated replies to control races and failure states. Device tests use fixture transports and can run JDB against a local Java process.
