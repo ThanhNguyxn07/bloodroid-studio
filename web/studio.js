@@ -20,7 +20,7 @@ const resRank = path => resDir(path)?.[2].length ?? Infinity
 // Locale folders repeat the base keys, so the default preview does not load them.
 const localized = path => /^-(?!car(-|$))([a-z]{2,3}(-r[A-Za-z0-9]{2,3})?|b\+[^-]+)(-|$)/.test(resDir(path)?.[2] ?? '')
 const tabs = new Map(), folded = new Set(), resources = new Map(), parsedValues = new Map(), resourceStamps = new Map()
-let qualifiedReady = false
+let qualifiedReady = false, refreshing = null
 let project, current, layout, panel = 'Project', tool, trusted, compilerTrusted, running, building
 let index = {symbols:[],diagnostics:[]}, inventory = {devices:[],avds:[],errors:[]}
 let toastTimer, searchTimer, analysisTimer, generation = 0, lookup = 0, scan = 0
@@ -275,7 +275,7 @@ async function saveBatch(key,files) {
       if (project.key !== key) return
       file.revision = saved.revision
       file.saved = text
-      if (path.endsWith('.xml')) resources.set(path,text)
+      if (path.endsWith('.xml')) { resources.set(path,text); parsedValues.delete(path); resourceStamps.delete(path) }
       count++
     }
   } catch (err) {
@@ -480,7 +480,7 @@ function showPreview(show) {
   if (show) endScreen()
   $('design').hidden = !show
   $('togglePreview').classList.toggle('active',show)
-  if (show) { preview(); if (!qualifiedReady && project?.root) refresh().catch(warn) }
+  if (show) { preview(); if (!qualifiedReady && project?.root && !refreshing) refresh().catch(warn) }
 }
 $('togglePreview').onclick = $('hidePreview').onclick = () => showPreview($('design').hidden)
 $('layout').onchange = () => openFile($('layout').value)
@@ -548,7 +548,11 @@ async function loadResources(paths, key) {
   }
   return true
 }
-async function refresh() {
+function refresh() {
+  refreshing ??= refreshInner().finally(() => refreshing = null)
+  return refreshing
+}
+async function refreshInner() {
   const key = project.key
   const info = await api('refresh')
   if (key !== project.key) return
