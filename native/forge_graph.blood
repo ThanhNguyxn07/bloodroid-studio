@@ -335,6 +335,15 @@ fn jvm_level(m: &str) -> &str {
     v
 }
 
+// Major version of the JDK whose javac runs, or 0 when it cannot be read.
+fn jdk() -> usize {
+    let mut home = sys.env("JAVA_HOME");
+    if len(home) == 0 { home = sys.parent(sys.parent(sys.real(sys.which("javac")))); }
+    let version = apk.between(sys.read(sys.join(home, "release"), 65536), "JAVA_VERSION=\"", "\"");
+    if version.starts_with("1.") { return number(sys.slice(version, 2, len(version))); }
+    number(version)
+}
+
 // Adds the module to the graph, or returns why this build needs Gradle.
 fn admit(g: &mut Graph, m: &str) -> &str {
     let path = val(m, "path");
@@ -454,6 +463,14 @@ fn collect(g: &mut Graph, mods: &Vec<&str>) -> &str {
         at += 1;
     }
     let android = json.field(g.models[0], "android");
+    // Each node is one DEX file, and old runtimes load about a hundred.
+    if g.paths.len() > 90 { return "more than 90 modules need Gradle"; }
+    let have = jdk();
+    let mut i: usize = 0;
+    while i < g.paths.len() {
+        if have > 0 && number(g.jvm[i]) > have { return cat(g.paths[i], ": Java ", cat(g.jvm[i], " needs a newer JDK than Studio runs", "")); }
+        i += 1;
+    }
     g.min = val(android, "minSdk");
     if number(g.min) < 21 || number(g.min) > 99 { return ":app: a minimum SDK below 21 needs Gradle"; }
     ""
@@ -922,6 +939,8 @@ fn key(g: &Graph, i: usize) -> &str {
     out.push_str(cat("jvm ", g.jvm[i], "\n"));
     out.push_str(g.code[i]);
     out.push_str(cat("\nlibraries ", g.libs[i], "\n"));
+    // Below API 24 D8 desugars against every library the app runs with.
+    if number(g.min) < 24 { out.push_str(cat("runtime ", joined(&g.runtime, ":"), "\n")); }
     if kind == 0 {
         lines_under(g, str_concat(sys.join(g.dir, "rfinal"), "/"), &mut out);
         lines_under(g, str_concat(sys.parent(generated(g, i, "R.java")), "/"), &mut out);

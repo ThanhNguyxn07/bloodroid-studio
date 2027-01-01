@@ -17,8 +17,8 @@ The tooltip and the dialog list each project with its own reason, for example
 This stage delivers the reader, the model, its cache and the status. Direct
 builds still cover the generated single-module project described in
 [Android debug builds](android-build.md); they now take the namespace and the
-Kotlin plugin from the model. Building libraries, AARs and several modules
-from the model comes in later stages.
+Kotlin plugin from the model. Apps with library modules build from the
+model as described in [Module builds](module-builds.md).
 
 ## What is read
 
