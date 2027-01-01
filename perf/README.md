@@ -52,6 +52,61 @@ FILES=100000 node perf/large.cjs build /path/to/scratch
 
 On the four-core VM described below a 100,000-file project (414 MB) listed in 30 ms and indexed in 37 s over 402 steps with a 104 MiB worker peak. A pass with nothing changed took 0.43 s with a 13 MiB peak, a pass after one edit 0.76 s with 31 MiB, and a search of every file 1.3 s with 39 MiB.
 
+## Dependency resolution
+
+`build/deps graph` resolves a whole project without Gradle. To compare it with Gradle on a real project, dump what the project declares and what Gradle resolves, turn the dump into a request and compare the two results:
+
+```sh
+./gradlew -I perf/deps-dump.init.gradle bsDump -PbsApp=:app -PbsVariant=debug -PbsOut=/tmp/dump   # reference only
+node perf/deps-request.cjs /tmp/dump/model.json '{"unpack":true}' > request.json
+BS_DATA=/tmp/cache BS_PROJECT=/tmp/project build/deps graph < request.json > result.json
+node perf/deps-compare.cjs result.json /tmp/dump/runtime.txt /tmp/dump/compile.txt
+```
+
+Measured on the shared four-core VM, one run at a time, each inside a 4 GiB memory cgroup. Components are external libraries on the debug runtime and compile classpaths. All three graphs are identical to Gradle's: no missing, extra or differently versioned component.
+
+| Project | Runtime / compile components | Differences from Gradle |
+|---|---:|---:|
+| AntennaPod | 203 / 125 | 0 |
+| Now in Android | 259 / 194 | 0 |
+| Thunderbird | 448 / 193 | 0 |
+
+Thunderbird uses one library that only JitPack hosts (`com.github.ByteHamster:SearchPreference`). JitPack is not one of the two fixed repositories, so its three files were placed in the cache by hand for this run.
+
+Time is wall time of the whole `deps` process. Memory is the resolver's peak RSS, and in brackets the peak of the whole cgroup including curl, unzip, sha256sum, D8 and page cache.
+
+| Step | AntennaPod | Now in Android | Thunderbird |
+|---|---:|---:|---:|
+| Gradle resolving both classpaths, empty Gradle cache | 79.7 s | 125.2 s | 105.6 s |
+| Cold metadata (empty cache) | 27.9 s, 43 MiB (61) | 36.8 s, 60 MiB (85) | 32.9 s, 91 MiB (130) |
+| Files downloaded for metadata | 542 | 803 | 1,214 |
+| Cold artifacts and AAR unpack | 2.6 s, 68 MiB (232) | 3.1 s, 58 MiB (283) | 3.2 s, 101 MiB (377) |
+| Offline straight after the cold run | 115 ms | 167 ms | 219 ms |
+| Warm, metadata only | 63 ms, 13 MiB | 83 ms, 18 MiB | 126 ms, 28 MiB |
+| Warm, artifacts checked and unpacked | 123 ms, 23 MiB | 166 ms, 29 MiB | 219 ms, 43 MiB |
+| Cold signature index | 1.3 s (77) | 5.1 s (293) | 3.3 s (265) |
+| Cold pre-dex, two D8 processes of 512 MiB heap | 110 s (614) | 126 s (951) | 248 s (1,173) |
+| Warm pre-dex | 158 ms | 224 ms | 275 ms |
+
+Cold time is network time: metadata arrives in waves, one `curl --parallel` process per wave. Pre-dex runs once per library version and D8 build and is shared by every project.
+
+The same runs on two cores (`taskset -c 0,1`):
+
+| Step | Now in Android | Thunderbird |
+|---|---:|---:|
+| Cold metadata | 36.8 s, 59 MiB (85) | 33.6 s, 91 MiB (129) |
+| Cold artifacts and AAR unpack | 3.3 s, 58 MiB (283) | 4.1 s, 101 MiB (378) |
+| Warm, artifacts checked and unpacked | 180 ms, 29 MiB | 230 ms, 43 MiB |
+| Cold pre-dex | 197 s (1,075) | 301 s (1,269) |
+
+The older `deps resolve` operation, which a build with a `dependencies` block calls, against the previous resolver on one Hamcrest dependency:
+
+| `deps resolve` | Before | After |
+|---|---:|---:|
+| Cold | 1.11 s | 0.67 s |
+| Warm, median of 15 | 17.1 ms | 10.9 ms |
+| Peak RSS | 3.8 MB | 3.8 MB |
+
 ## Building and measuring the native engine
 
 The standalone build uses the [pinned Blood seed](https://github.com/jkindrix/blood/tree/3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2) and its runtime sources on Linux x86-64. Set BLOOD_ROOT to that checkout and install LLVM and Clang 18. Run the following from the repository root.
@@ -139,3 +194,27 @@ Run the following on the per-project diagnostic folder below the profile's Andro
 ```sh
 node perf/studio.cjs "$LOG_DIR/indexing-diagnostic/orbit.ID" "$LAUNCH_EPOCH_MS"
 ```
+
+## Deployment
+
+`perf/deploy.cjs` times real deployments through the router, the way the app drives them. It needs compiled workers in `build/`, and adb, a JDK and Android build tools on PATH. Use a disposable emulator or test phone only: every round uninstalls and reinstalls the benchmark package.
+
+```sh
+RUNS=5 node perf/deploy.cjs . /tmp/deploy-bench emulator-5554
+```
+
+Each round covers a first install, an unchanged Apply and Run, a code-only and a resource-only Apply, and a Run and Apply after a simulated Studio restart (a new session directory with the same data directory). The output separates build time from deployment time and reports the install and launch times, the number of installs and adb calls, the workers' peak memory and the app's PSS on the device. `BIG=100` adds a 100 MiB asset, and `LANGUAGE=kotlin KOTLIN=<toolchain dir>` measures the Kotlin starter.
+
+Deployment time depends on what else the machine and the device are doing. To compare two checkouts, alternate them round by round rather than running one after the other, and compare the paired medians.
+
+Medians on an Android 15 (API 35) x86-64 emulator with adb 37.0.3, Java starter (17 KB APK), 10 alternating pairs on a shared 4-core VM. Deployment is the total minus the build.
+
+| Scenario | Deployment before | Deployment after | Installs | adb calls |
+| --- | ---: | ---: | ---: | ---: |
+| First install (Run) | 2,202 ms | 1,909 ms | 1 → 1 | 6 → 4 |
+| Unchanged, app running (Apply) | 678 ms | 552 ms | 0 → 0 | 5 → 2 |
+| Unchanged (Run) | 206 ms | 183 ms | 0 → 0 | 5 → 3 |
+| Code-only change (Apply) | 3,064 ms | 2,726 ms | 2 → 1 | 11 → 4 |
+| Resource-only change (Apply) | 2,927 ms | 2,721 ms | 2 → 1 | 11 → 4 |
+| First Run after a Studio restart, unchanged | 2,917 ms | 348 ms | 1 → 0 | 6 → 3 |
+| First Apply after a Studio restart, unchanged | 783 ms | 131 ms | 0 → 0 | 5 → 2 |

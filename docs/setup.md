@@ -13,8 +13,11 @@ and estimated download before continuing.
   Java installations. If needed, Studio downloads Temurin JDK 17 for Apple
   Silicon or Intel, Android API 35 and Build Tools 34.0.0.
 - **Kotlin & XML** shares Java's tools. It adds Kotlin 2.1.21 and the compiler
-  dependencies, including D8 8.7.18, about 82 MB in total. The older D8 shipped
-  with Build Tools 34 has trouble reading Kotlin 2.1 metadata.
+  dependencies, including D8 8.7.18, about 84 MB in total. The older D8 shipped
+  with Build Tools 34 has trouble reading Kotlin 2.1 metadata. When at least
+  2 GiB of memory is free, Setup then prepares the compiler for faster builds,
+  which takes about 11 s and 105 MB of disk. See
+  [Kotlin and Java compilation](kotlin-builds.md#memory).
 - **Gradle compatibility** is optional. Choose it for projects that require
   Gradle. Studio downloads Gradle 8.9 (136 MB) and fills any gaps in the
   compatible JDK and SDK. Build Tools 34.0.0 is the

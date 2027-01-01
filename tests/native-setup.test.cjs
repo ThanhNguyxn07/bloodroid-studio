@@ -55,7 +55,9 @@ test('verified Kotlin cache, damaged JAR, offline rollback and retry', {
   assert.equal(ready.kotlin, true, ready.details)
   async function install(expected) {
     let state = call('install', {component:'kotlin', network:true})
-    for (let i = 0; i < 150 && state.active; i++) {
+    // A successful install ends by writing the compiler class archives,
+    // which takes several seconds per tool on a slow machine.
+    for (let i = 0; i < 900 && state.active; i++) {
       await delay(100)
       state = call('progress')
     }

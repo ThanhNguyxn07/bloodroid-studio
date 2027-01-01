@@ -81,6 +81,10 @@ footer{height:26px;gap:20px;padding:0 16px 0 20px;font-size:11.5px;background:#2
 .engine{color:var(--green);gap:5px}
 #status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #indexing{white-space:nowrap;color:var(--muted)}
+#status{flex:none;max-width:40%}
+#model{display:block;flex:0 1 auto;min-width:0;padding:0;font-size:inherit;text-align:left;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#model[hidden]{display:none}
+#model.pending{color:#ffbd70}
 .indicator{border-radius:50%;width:6px;height:6px;background:var(--green);margin-right:-12px;flex:none}
 body.busy .indicator{background:#ffbd70}
 dialog{border-radius:12px;padding:0;background:#242831;border:1px solid #454c5b;color:var(--ink);width:435px;box-shadow:0 15px 80px #0009}

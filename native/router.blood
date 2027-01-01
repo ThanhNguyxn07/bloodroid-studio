@@ -34,6 +34,7 @@ fn call(name: &str, operation: &str, req: &str) -> &str {
     argv.push(sys.join(sys.env("BS_BIN"), name));
     argv.push(operation);
     let seconds = if str_eq(operation, "build") { 720 }
+        else if str_eq(operation, "import") { 1560 }
         else if str_eq(operation, "execute") { 660 } else { 110 };
     let result = sys.run_group(&argv, sys.env("BS_APP"), req, seconds * 1000, 33554432);
     if result.timed_out { return json.error(str_concat(name, " timed out")); }
@@ -43,6 +44,11 @@ fn call(name: &str, operation: &str, req: &str) -> &str {
     }
     if result.code != 0 && !failed(result.out) { return json.error(str_concat(name, " failed")); }
     result.out
+}
+
+// A session directory that never held a debugger has nothing to close.
+fn close_debugger() {
+    if sys.exists(state("debug.lock")) { call("debugger", "close", "{}"); }
 }
 
 fn export_tool(env: &str, name: &str) {
@@ -122,10 +128,9 @@ fn switch_project(path: &str, create: bool, req: &str) -> &str {
     if str_len(old) > 0 {
         activate(old, previous);
         configure();
-        call("device", "close", "{}");
+        close_debugger();
     }
     sys.remove(state("artifact.json"));
-    sys.remove(state("deploy.json"));
     if !remember(canonical, token) { return json.error("Cannot save project session"); }
     info
 }
@@ -172,7 +177,8 @@ fn execute(req: &str) -> &str {
         str_eq(action, "debug") || str_eq(action, "apply");
     let emulator = str_eq(action, "emulator") || str_eq(action, "emulator-connect") ||
         str_eq(action, "emulator-stop");
-    if !build && !emulator && !str_eq(action, "logcat") && !str_eq(action, "stop") {
+    let attach = str_eq(action, "attach");
+    if !build && !emulator && !attach && !str_eq(action, "logcat") && !str_eq(action, "stop") {
         return json.error("Unknown action");
     }
     if build && !json.boolval(req, "trust") {
@@ -197,11 +203,36 @@ fn execute(req: &str) -> &str {
     } else if !emulator && !sys.is_file(path) {
         return json.error("Build or run the app first");
     }
-    let result = call("device", "execute", req);
+    // Attach leaves the running app alone. Everything else replaces or stops it.
+    if attach { return call("debugger", "attach", req); }
+    let debug = str_eq(action, "debug");
+    if !emulator && !str_eq(action, "logcat") { close_debugger(); }
+    if debug {
+        // The debugger is in place first, so the app waits for it at startup.
+        let armed = call("debugger", "arm", req);
+        if !json.boolval(armed, "ok") { return armed; }
+    }
+    let mut result = call("device", "execute", req);
+    let mut done = json.field(result, "ok");
+    let mut notes = json.get(result, "log");
+    if debug {
+        let session = call("debugger", "debug", "{\"command\":\"state\"}");
+        let held = str_eq(json.get(session, "status"), "stopped");
+        if failed(result) || (!str_eq(done, "true") && !held) {
+            close_debugger();
+            return result;
+        }
+        // A breakpoint during startup keeps Android from confirming the launch.
+        if held { notes = "Installed. The app stopped at a breakpoint while starting."; }
+        result = call("debugger", "result", "{}");
+        done = json.field(result, "ok");
+        notes = json.cat(notes, "\n", json.get(result, "log"));
+        if !str_eq(done, "true") { close_debugger(); }
+    }
     if !build || failed(result) { return result; }
-    let log = json.cat(json.get(artifact, "log"), "\n", json.get(result, "log"));
+    let log = json.cat(json.get(artifact, "log"), "\n", notes);
     let mut out = String.new();
-    out.push_str(json.cat("{\"ok\":", json.field(result, "ok"), ",\"log\":"));
+    out.push_str(json.cat("{\"ok\":", done, ",\"log\":"));
     out.push_str(json.quote(log));
     out.push_str(str_concat(",\"apk\":", json.quote(json.get(artifact, "apk"))));
     out.push_str(str_concat(",\"package\":", json.quote(json.get(artifact, "package"))));
@@ -212,15 +243,14 @@ fn execute(req: &str) -> &str {
 fn scoped(op: &str, req: &str) -> &str {
     let change = str_eq(op, "open") || str_eq(op, "create");
     let first = str_eq(op, "info");
-    let busy = change || str_eq(op, "execute");
+    let busy = change || str_eq(op, "execute") || str_eq(op, "importModel");
     // Locks are scoped to this request process. Child workers close inherited
     // descriptors before exec, so daemon lifetimes never extend a lock.
     if busy && sys.lock(state("busy.lock"), true, false) < 0 {
         return json.error("Wait for the current task to finish");
     }
-    if sys.lock(state("project.lock"), change || first, true) < 0 {
-        return json.error("Cannot lock project session");
-    }
+    let project = sys.lock(state("project.lock"), change || first, true);
+    if project < 0 { return json.error("Cannot lock project session"); }
     let identity = sys.read(state("project.json"), 65536);
     let root = json.get(identity, "root");
     let token = json.get(identity, "key");
@@ -256,10 +286,27 @@ fn scoped(op: &str, req: &str) -> &str {
         return call("analysis", op, req);
     }
     if str_eq(op, "execute") { return execute(req); }
-    if str_eq(op, "debug") || str_eq(op, "screen") {
+    // Reading build files runs nothing. Importing runs Gradle, so it needs trust.
+    if str_eq(op, "model") { return call("model", "read", "{}"); }
+    if str_eq(op, "importModel") {
+        if !json.boolval(req, "trust") { return json.error("Confirm that you trust this project's build scripts"); }
+        let progress = call("tools", "progress", "{}");
+        if failed(progress) { return progress; }
+        if json.boolval(progress, "active") { return json.error("Wait for setup to finish or cancel it before importing"); }
         let env = configure();
         if failed(env) { return env; }
-        if str_eq(op, "screen") && !ready(req) { return json.error("Virtual device is not ready"); }
+        return call("model", "import", "{\"trust\":true}");
+    }
+    if str_eq(op, "debug") {
+        // Waiting for the app to stop can take a long time. Never hold the
+        // project while it does. The session already owns its ADB settings.
+        sys.unlock(project);
+        return call("debugger", op, req);
+    }
+    if str_eq(op, "screen") {
+        let env = configure();
+        if failed(env) { return env; }
+        if !ready(req) { return json.error("Virtual device is not ready"); }
         return call("device", op, req);
     }
     if str_eq(op, "mirror") {
@@ -272,6 +319,21 @@ fn scoped(op: &str, req: &str) -> &str {
         if !ready(req) { return json.error("Virtual device is not ready"); }
         sys.replace_worker(sys.join(sys.env("BS_BIN"), "device"), "mirror", serial);
         return json.error("Could not launch the device worker");
+    }
+    if str_eq(op, "logcat") {
+        let serial = json.get(req, "serial");
+        if !str_eq(serial, "@studio") && !device_text.serial(serial) {
+            return json.error("Select a device by serial first.");
+        }
+        let env = configure();
+        if failed(env) { return env; }
+        if !ready(req) { return json.error("Virtual device is not ready"); }
+        sys.replace_worker(sys.join(sys.env("BS_BIN"), "logcat"), "stream", serial);
+        return json.error("Could not launch the Logcat worker");
+    }
+    if str_eq(op, "logcatFilters") {
+        if str_len(req) > 65536 { return json.error("Invalid Logcat filters"); }
+        return call("logcat", "filters", req);
     }
     if str_eq(op, "vcs") || str_eq(op, "diagnostics") || str_eq(op, "wireless") {
         if !json.boolval(req, "trust") { return json.error("Explicit confirmation required"); }
@@ -307,7 +369,7 @@ fn route(op: &str, req: &str) -> &str {
         let identity = sys.read(state("project.json"), 65536);
         activate(json.get(identity, "root"), json.get(identity, "key"));
         configure();
-        call("device", "close", "{}");
+        close_debugger();
         call("tools", "close", "{}");
         call("guest", "close", "{}");
         return "{\"ok\":true}";
@@ -330,10 +392,16 @@ fn route(op: &str, req: &str) -> &str {
 
 fn main() -> i32 {
     let op = if args_count() >= 2 { args_get(1) } else { "" };
-    let result = route(op, json.read());
+    // The Logcat stream keeps its input open for commands, so its request
+    // comes in the environment instead.
+    let req = if str_eq(op, "logcat") {
+        str_concat(str_concat("{\"key\":", json.quote(sys.env("BS_LOGCAT_KEY"))),
+            str_concat(str_concat(",\"serial\":", json.quote(sys.env("BS_LOGCAT_SERIAL"))), "}"))
+    } else { json.read() };
+    let result = route(op, req);
     // A successful mirror has already replaced this process. Its stdout is
     // exclusively a framed binary stream, including during startup failures.
-    if str_eq(op, "mirror") {
+    if str_eq(op, "mirror") || str_eq(op, "logcat") {
         sys.write_fd(2, json.get(result, "error"));
         return 1;
     }

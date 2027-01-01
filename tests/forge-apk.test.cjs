@@ -181,7 +181,7 @@ test('mixed Kotlin and Java edits keep stdlib definitions and both method bodies
     const log = verified()
     if (!release && kt !== 'Kotlin01') {
       assert.match(log, /Resource cache hit/)
-      assert.match(log, /D8 libraries reused/)
+      assert.match(log, /D8 libraries reused|DEX, \d+ of \d+ classes/)
     }
     const {classes, method} = inspect()
     for (const type of ['com/example/orbit/Helper', 'kotlin/jvm/internal/Intrinsics',

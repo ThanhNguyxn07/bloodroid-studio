@@ -7,6 +7,20 @@ mod apk;
 mod build_cache;
 mod artifact_digest;
 mod forge_dex;
+mod gradle_syntax;
+mod gradle_toml;
+mod gradle_model;
+mod project_model;
+mod model_store;
+mod mem;
+mod forge_helper;
+mod forge_zip;
+mod forge_manifest;
+mod forge_res;
+mod forge_pack;
+mod forge_abi;
+mod forge_graph;
+mod forge_code;
 
 fn create_file(path: &str, text: &str) -> bool {
     sys.mkdirs(sys.parent(path)) && sys.create(path, text)
@@ -95,7 +109,9 @@ fn gradle(root: &str, output: &str, reason: &str) -> &str {
     args.push("--console=plain");
     args.push(":app:assembleDebug");
     let result = sys.run_tail(&args, root, "", 600000, 32000);
-    let log = json.cat(result.err, "\n", result.out);
+    // Why the module graph did not build this project comes first.
+    let plain = str_eq(reason, "Custom Android build requires Gradle.") || str_len(reason) > 600;
+    let log = json.cat(if plain { "" } else { str_concat(reason, "\n") }, json.cat(result.err, "\n", result.out), "");
     if result.timed_out { return apk.fail(str_concat("Gradle timed out\n",log)); }
     if result.code != 0 {
         return apk.fail(json.cat("Gradle exited with ",int_to_string(result.code),str_concat("\n",log)));
@@ -187,20 +203,41 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
         } else if str_len(state.record) > 0 {
             log.push_str("Recompiling code and resource IDs with current libraries and tools.\n");
         }
-        apk.extend(&mut java, &generated);
-        let compile_error = apk.compile(work, &java, &kt, libs, log);
-        if str_len(compile_error) > 0 { return apk.fail(compile_error); }
-        let dex = sys.now_ms();
-        let dex_error = forge_dex.dex(work, libs, log);
-        apk.timing(log, "DEX", dex);
-        if str_len(dex_error) > 0 { return apk.fail(dex_error); }
+        // Jars from app/libs may refer to the app. They take the whole-program path.
+        let mut fast = forge_code.Result { state:2, text:"" };
+        // Kotlin compiles in the build helper. Java alone starts faster and
+        // smaller as javac and D8, unless the helper is kept warm.
+        if !local_tree(suffix) && (kt.len() > 0 || forge_helper.warm()) {
+            let clean = !sys.is_file(sys.join(state.dir, "bloodroid.dex"));
+            fast = forge_code.build(sys.env("BS_PROJECT"), src, work, &java, &kt, sys.join(work, "gen"), &*libs, clean);
+        }
+        if fast.state == 1 { return apk.fail(fast.text); }
+        log.push_str(fast.text);
+        if fast.state == 2 {
+            apk.extend(&mut java, &generated);
+            forge_pack.rest();
+            let compile_error = apk.compile(work, &java, &kt, libs, log);
+            if str_len(compile_error) > 0 { return apk.fail(compile_error); }
+            let dex = sys.now_ms();
+            let dex_error = forge_dex.dex(work, libs, log);
+            apk.timing(log, "DEX", dex);
+            if str_len(dex_error) > 0 { return apk.fail(dex_error); }
+        }
+    }
+    if !sys.is_file(sys.join(work,"dex.zip")) {
+        let zip = sys.now_ms();
+        let zip_error = forge_pack.dex_zip(work);
+        apk.timing(log, "Compress DEX", zip);
+        if str_len(zip_error) > 0 { return apk.fail(zip_error); }
     }
     let stages = build_cache.capture(&state,key,work,&generated);
-    let pack_error = apk.pack(work, log);
-    if str_len(pack_error) > 0 { return apk.fail(pack_error); }
+    let packed = forge_pack.pack(work, log);
+    if str_len(packed.error) > 0 { return apk.fail(packed.error); }
     let staged = sys.join(work,"signed.apk");
     let verify = sys.now_ms();
-    let result = apk.verify(staged, "Direct Android build. Signed and verified debug APK.");
+    let note = "Direct Android build. Signed and verified debug APK.";
+    let result = if str_len(packed.attested) == 64 { apk.attested(staged, note, packed.attested) }
+        else { apk.verify(staged, note) };
     apk.timing(log, "Verify", verify);
     if !json.boolval(result,"ok") { return result; }
     let publish = sys.now_ms();
@@ -266,6 +303,30 @@ fn supported_sources(src: &str) -> bool {
     true
 }
 
+// The generated app as the project model reads it: a root that builds nothing
+// and one natively read application project. Returns its namespace and
+// "kotlin" or "", or nothing when the model does not describe such a project.
+fn modelled(root: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec.new();
+    let p = project_model.load(root);
+    if p.mods.len() != 2 || p.env.global.len() > 0 || p.mods[0].plugins.len() > 0 { return out; }
+    let app = &p.mods[1];
+    if !str_eq(app.path, ":app") || !str_eq(app.dir, "app") || project_model.reasons(app, &p.env).len() > 0 { return out; }
+    let mut kotlin = false;
+    let mut i: usize = 0;
+    while i < app.plugins.len() {
+        if str_eq(app.plugins[i], "org.jetbrains.kotlin.android") { kotlin = true; }
+        else if !str_eq(app.plugins[i], "com.android.application") { return out; }
+        i += 1;
+    }
+    let namespace = gradle_model.get(&app.keys, &app.vals, "namespace");
+    if !gradle_model.is_android(app) || str_len(namespace) == 0 ||
+       !str_eq(namespace, gradle_model.get(&app.keys, &app.vals, "dc.applicationId")) { return out; }
+    out.push(namespace);
+    out.push(if kotlin { "kotlin" } else { "" });
+    out
+}
+
 fn build(req: &str) -> &str {
     let start = sys.now_ms();
     if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
@@ -276,14 +337,26 @@ fn build(req: &str) -> &str {
     let script = sys.read(sys.join(root, "app/build.gradle"), 131072);
     let settings = sys.read(sys.join(root, "settings.gradle"), 131072);
     let src = sys.join(root, "app/src/main");
-    let kotlin = script.contains("org.jetbrains.kotlin.android");
-    let mut id = apk.between(script, "namespace '", "'");
+    // Plugins and identity come from the project model. A project it cannot
+    // describe keeps the text checks, and both end at the same template test.
+    let model = modelled(root);
+    let kotlin = if model.len() == 2 { str_len(model[1]) > 0 } else { script.contains("org.jetbrains.kotlin.android") };
+    let mut id = if model.len() == 2 { model[0] } else { apk.between(script, "namespace '", "'") };
     let prefix = scaffold.gradle(id, kotlin);
     let simple = str_eq(settings, scaffold.settings()) && script.starts_with(prefix);
     let mut suffix = "";
     if simple { suffix = scaffold.trim(sys.slice(script, str_len(prefix) as usize, str_len(script) as usize)); }
     if custom_project(root,src) || (str_len(suffix) > 0 && !suffix.starts_with("dependencies")) ||
        (!simple && (sys.exists(sys.join(root,"settings.gradle")) || sys.exists(sys.join(root,"app/build.gradle")))) {
+        // An app with modules or its own scripts builds as a module graph
+        // when the project model describes all of it.
+        if !str_eq(sys.env("BS_FORGE_GRAPH"), "0") {
+            let graph = forge_graph.build(root, output);
+            if str_len(graph.result) > 0 { return graph.result; }
+            if str_len(graph.reason) > 0 {
+                return gradle(root, output, json.cat("Custom Android build requires Gradle. ", graph.reason, "."));
+            }
+        }
         return gradle(root, output, "Custom Android build requires Gradle.");
     }
     if linked(src, root) { return apk.fail("Refusing symlink in source path"); }
@@ -303,18 +376,99 @@ fn build(req: &str) -> &str {
     let work = apk.temp(sys.join(root, "app/build"));
     if str_len(work) == 0 { return apk.fail("Cannot stage debug build"); }
     let result = direct(suffix, src, work, id, output, &mut libs, &mut notes);
+    forge_helper.quit();
     apk.cleanup(work);
+    if model.len() == 2 { notes.push_str("Project model read natively.\n"); }
     apk.timing(&mut notes, "BloodForge total", start);
     let log = str_concat(notes.as_str(),json.get(result,"log"));
     if !json.boolval(result, "ok") { return apk.fail(log); }
     apk.success(log,output,json.get(result,"package"),json.get(result,"activity"),json.get(result,"sha256"))
 }
 
+// Resources, merged manifest and generated sources for a complete model of
+// one app variant. See docs/android-resources.md for the model.
+fn resources(req: &str) -> &str {
+    if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
+    let root = sys.env("BS_PROJECT");
+    if !root.starts_with("/") || !sys.is_dir(root) { return apk.fail("Open an Android project first"); }
+    let model = json.field(req, "model");
+    let out = json.get(req, "out");
+    if !json.is_object(model) || !out.starts_with("/") || !scaffold.printable(out) {
+        return apk.fail("Expected a resource model and an absolute output directory");
+    }
+    let mut log = String.new();
+    let error = forge_res.model(model, out, &mut log);
+    if str_len(error) > 0 { return apk.fail(str_concat(log.as_str(), error)); }
+    json.cat("{\"ok\":true,\"log\":", json.quote(log.as_str()), json.cat(",\"out\":", json.quote(out), "}"))
+}
+
+// Kotlin, Java, annotation processors and optionally DEX for one module of
+// a project model. See docs/kotlin-builds.md for the model.
+fn code(req: &str) -> &str {
+    if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
+    let root = sys.env("BS_PROJECT");
+    if !root.starts_with("/") || !sys.is_dir(root) { return apk.fail("Open an Android project first"); }
+    let model = json.field(req, "model");
+    let out = json.get(req, "out");
+    if !json.is_object(model) || !out.starts_with("/") || !scaffold.printable(out) {
+        return apk.fail("Expected a code model and an absolute output directory");
+    }
+    let start = sys.now_ms();
+    let mut log = String.new();
+    let error = forge_code.model(model, out, &mut log);
+    forge_helper.quit();
+    if str_len(error) > 0 { return apk.fail(str_concat(log.as_str(), error)); }
+    apk.timing(&mut log, "Code total", start);
+    let mut result = json.cat("{\"ok\":true,\"log\":", json.quote(log.as_str()), ",\"classes\":[");
+    result = json.cat(result, json.quote(sys.join(out, "classes/kotlin")), ",");
+    result = json.cat(result, json.quote(sys.join(out, "classes/java")), "]");
+    json.cat(result, ",\"out\":", json.cat(json.quote(out), "}", ""))
+}
+
+// Joins archives the way packaging does. Used by tests and benchmarks.
+fn join(req: &str) -> &str {
+    let list = json.field(req, "inputs");
+    let output = json.get(req, "output");
+    let mut inputs: Vec<&str> = Vec.new();
+    let mut i: usize = 0;
+    loop {
+        let item = json.at(list, i);
+        if str_len(item) == 0 { break; }
+        inputs.push(json.unquote(item));
+        i += 1;
+    }
+    if !output.starts_with("/") || inputs.len() == 0 { return apk.fail("Expected inputs and an absolute output"); }
+    let error = forge_zip.join(&inputs, output);
+    if str_len(error) > 0 { return apk.fail(error); }
+    "{\"ok\":true}"
+}
+
 fn main() -> i32 {
+    // The detached helper launcher has no request on stdin.
+    if str_eq(args_get(1), "forge-helper") {
+        println_str(forge_helper.launch(args_get(2)));
+        return 1;
+    }
+    if str_eq(args_get(1), "module") { return forge_graph.work(args_get(2)); }
+    // Setup prepares the compiler class archives. There is no request either.
+    // One writer runs after the other, so their memory never adds up: first
+    // the command-line compilers of module builds, then the build helper.
+    if str_eq(args_get(1), "forge-archive") {
+        let tools = forge_graph.archive();
+        let helper = forge_code.archive();
+        let error = if str_len(tools) == 0 || str_eq(tools, helper) { helper }
+            else if str_len(helper) == 0 { tools }
+            else { json.cat(tools, ". ", helper) };
+        println_str(error);
+        return if str_len(error) == 0 { 0 } else { 1 };
+    }
     let req = json.read();
     if !json.valid(req) { println_str(json.error("Invalid request")); return 0; }
     if str_eq(args_get(1), "create") { println_str(create(req)); }
     else if str_eq(args_get(1), "build") { println_str(build(req)); }
+    else if str_eq(args_get(1), "resources") { println_str(resources(req)); }
+    else if str_eq(args_get(1), "code") { println_str(code(req)); }
+    else if str_eq(args_get(1), "join") { println_str(join(req)); }
     else { println_str(json.error("Unknown builder operation")); }
     0
 }

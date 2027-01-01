@@ -181,6 +181,8 @@ pub fn compile(work: &str, sources: &Vec<&str>, kt: &Vec<&str>, libs: &mut Vec<&
     let mut javac = command("javac");
     javac.push("-J-XX:TieredStopAtLevel=1");
     javac.push("-encoding"); javac.push("UTF-8"); javac.push("-proc:none");
+    // Debug APKs keep local variable names for the debugger.
+    javac.push("-g");
     javac.push("-source"); javac.push("8"); javac.push("-target"); javac.push("8");
     javac.push("-bootclasspath"); javac.push(platform());
     javac.push("-classpath"); javac.push(classpath);
@@ -233,14 +235,18 @@ pub fn pack(work: &str, log: &mut String) -> &str {
     timing(log, "Package and align", start);
     if str_len(failure) > 0 { return failure; }
     let signing = sys.now_ms();
+    let signed = sign(work);
+    timing(log, "Sign", signing);
+    signed
+}
+
+pub fn sign(work: &str) -> &str {
     let mut sign = signer("sign");
     sign.push("--ks"); sign.push(key_path());
     sign.push("--ks-key-alias"); sign.push("androiddebugkey");
     sign.push("--ks-pass"); sign.push("pass:android");
     sign.push("--out"); sign.push("signed.apk"); sign.push("aligned.apk");
-    let signed = step(&sign, work);
-    timing(log, "Sign", signing);
-    signed
+    step(&sign, work)
 }
 
 pub fn between(text: &str, prefix: &str, end: &str) -> &str {
@@ -266,11 +272,24 @@ pub fn verify(input: &str, log: &str) -> &str {
     if !sys.is_file(input) || sys.is_link(input) { return fail("Missing debug APK"); }
     let sha = artifact_digest.content(input);
     if str_len(sha) != 64 { return fail("Cannot fingerprint the APK"); }
-    let dir = sys.parent(input);
     let mut check = signer("verify");
     check.push(input);
-    let err = step(&check, dir);
+    let err = step(&check, sys.parent(input));
     if str_len(err) > 0 { return fail(str_concat("apksigner verification failed. ", err)); }
+    inspect(input, log, sha)
+}
+
+// The helper JVM verified the signatures of a file with this digest right
+// after signing it. Anything else gets the full command-line verification.
+pub fn attested(input: &str, log: &str, digest: &str) -> &str {
+    if !sys.is_file(input) || sys.is_link(input) { return fail("Missing debug APK"); }
+    let sha = artifact_digest.content(input);
+    if str_len(sha) != 64 || !str_eq(sha, digest) { return verify(input, log); }
+    inspect(input, log, sha)
+}
+
+fn inspect(input: &str, log: &str, sha: &str) -> &str {
+    let dir = sys.parent(input);
     let mut dump = command(tool("aapt"));
     dump.push("dump"); dump.push("badging"); dump.push(input);
     let result = sys.run(&dump, dir, "", 15000, 262144);
