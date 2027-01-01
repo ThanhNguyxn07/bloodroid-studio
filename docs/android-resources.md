@@ -117,3 +117,9 @@ node perf/forge/compare.cjs OUR_OUT GRADLE_OUT
   than only those of its own dependencies.
 - Data binding, view binding and resource shrinking are not part of this
   step.
+- Manifest placeholders are read for the app only. A module that sets its
+  own placeholder values is merged with the app's.
+- Gradle compiles resources with its own compiler, and two results differ
+  from aapt2: a space at the end of an `<xliff:g>` element is kept by
+  Gradle and dropped here, and enum or flag entries of an attribute come in
+  another order with the same names and values.
