@@ -139,3 +139,27 @@ Run the following on the per-project diagnostic folder below the profile's Andro
 ```sh
 node perf/studio.cjs "$LOG_DIR/indexing-diagnostic/orbit.ID" "$LAUNCH_EPOCH_MS"
 ```
+
+## Deployment
+
+`perf/deploy.cjs` times real deployments through the router, the way the app drives them. It needs compiled workers in `build/`, and adb, a JDK and Android build tools on PATH. Use a disposable emulator or test phone only: every round uninstalls and reinstalls the benchmark package.
+
+```sh
+RUNS=5 node perf/deploy.cjs . /tmp/deploy-bench emulator-5554
+```
+
+Each round covers a first install, an unchanged Apply and Run, a code-only and a resource-only Apply, and a Run and Apply after a simulated Studio restart (a new session directory with the same data directory). The output separates build time from deployment time and reports the install and launch times, the number of installs and adb calls, the workers' peak memory and the app's PSS on the device. `BIG=100` adds a 100 MiB asset, and `LANGUAGE=kotlin KOTLIN=<toolchain dir>` measures the Kotlin starter.
+
+Deployment time depends on what else the machine and the device are doing. To compare two checkouts, alternate them round by round rather than running one after the other, and compare the paired medians.
+
+Medians on an Android 15 (API 35) x86-64 emulator with adb 37.0.3, Java starter (17 KB APK), 10 alternating pairs on a shared 4-core VM. Deployment is the total minus the build.
+
+| Scenario | Deployment before | Deployment after | Installs | adb calls |
+| --- | ---: | ---: | ---: | ---: |
+| First install (Run) | 2,202 ms | 1,909 ms | 1 → 1 | 6 → 4 |
+| Unchanged, app running (Apply) | 678 ms | 552 ms | 0 → 0 | 5 → 2 |
+| Unchanged (Run) | 206 ms | 183 ms | 0 → 0 | 5 → 3 |
+| Code-only change (Apply) | 3,064 ms | 2,726 ms | 2 → 1 | 11 → 4 |
+| Resource-only change (Apply) | 2,927 ms | 2,721 ms | 2 → 1 | 11 → 4 |
+| First Run after a Studio restart, unchanged | 2,917 ms | 348 ms | 1 → 0 | 6 → 3 |
+| First Apply after a Studio restart, unchanged | 783 ms | 131 ms | 0 → 0 | 5 → 2 |

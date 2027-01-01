@@ -125,7 +125,6 @@ fn switch_project(path: &str, create: bool, req: &str) -> &str {
         call("device", "close", "{}");
     }
     sys.remove(state("artifact.json"));
-    sys.remove(state("deploy.json"));
     if !remember(canonical, token) { return json.error("Cannot save project session"); }
     info
 }
