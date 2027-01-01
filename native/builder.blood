@@ -108,7 +108,9 @@ fn gradle(root: &str, output: &str, reason: &str) -> &str {
     args.push("--console=plain");
     args.push(":app:assembleDebug");
     let result = sys.run_tail(&args, root, "", 600000, 32000);
-    let log = json.cat(result.err, "\n", result.out);
+    // Why the module graph did not build this project comes first.
+    let plain = str_eq(reason, "Custom Android build requires Gradle.") || str_len(reason) > 600;
+    let log = json.cat(if plain { "" } else { str_concat(reason, "\n") }, json.cat(result.err, "\n", result.out), "");
     if result.timed_out { return apk.fail(str_concat("Gradle timed out\n",log)); }
     if result.code != 0 {
         return apk.fail(json.cat("Gradle exited with ",int_to_string(result.code),str_concat("\n",log)));

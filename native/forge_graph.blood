@@ -6,6 +6,10 @@
 // compiled. The key holds the ABI signatures of the modules it compiles
 // against, not their classes, so a change inside a method body rebuilds one
 // module and nothing above it. See docs/module-builds.md.
+bridge "C" GraphOS {
+    fn chmod(path: *const u8, mode: i32) -> i32;
+}
+
 pub struct Outcome {
     pub result: &str,
     pub reason: &str,
@@ -1496,8 +1500,10 @@ fn absorb(from: &str, rel: &str, into: &str) {
         let path = if len(rel) == 0 { names[i] } else { cat(rel, "/", names[i]) };
         let src = sys.join(from, path);
         let dst = sys.join(into, path);
+        // An archive can store modes that make its own files unreadable.
         if sys.is_link(src) { sys.remove(src); }
-        else if sys.is_dir(src) { absorb(from, path, into); }
+        else if sys.is_dir(src) { GraphOS.chmod(sys.c(src), 448); absorb(from, path, into); }
+        else if GraphOS.chmod(sys.c(src), 384) != 0 { }
         else if !sys.exists(dst) {
             if sys.mkdirs(sys.parent(dst)) { sys.rename(src, dst); }
         } else if path.starts_with("META-INF/services/") {
