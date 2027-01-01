@@ -8,7 +8,7 @@ Bloodroid Studio talks to the app's Android runtime itself. There is no `jdb`, n
 
 - **Debug** (the bug button, or Shift+F5) builds, installs and starts the app with the debugger in place, so a breakpoint in `onCreate` is hit. **Attach to running app** in the Debug panel joins an app that is already running and leaves it running.
 - Click left of a line number in a Kotlin or Java file to set a breakpoint. Click again to remove it. Right-click it, or choose **Add condition** in the panel, to give it a condition or switch it off. Breakpoints follow their lines while you edit and are remembered per project.
-- A hollow dashed marker means the line's class is not loaded yet, or the line holds no code. It turns solid when the class loads.
+- A hollow grey marker means the line's class is not loaded yet, or the line holds no code. It turns solid when the class loads.
 - Breakpoints work inside lambdas and inside the body of a Kotlin `inline` function. An inlined line stops in the function that called it. Frames marked `(inline)` come from the Kotlin source map.
 - **Uncaught exceptions** stops where an exception nothing catches is thrown. **Caught exceptions** also stops for those your own code catches. Exceptions thrown and caught inside Android and library code are left alone.
 - Resume (F9), Pause, Step over (F8), Step into (F7), Step out (Shift+F8) and Stop. Stop detaches and the app keeps running. Step into skips Android, Java and Kotlin library code.

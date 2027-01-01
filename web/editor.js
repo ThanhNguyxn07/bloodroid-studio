@@ -34,16 +34,14 @@ const style = `
 .bs-editor .bs-gutter { position:absolute; top:0; left:0; width:var(--gutter); height:100%;
     background:#1e1f22; user-select:none; color:#777d87; text-align:right;
     box-sizing:border-box; border-right:1px solid #303238; overflow:hidden; }
-.bs-editor .bs-num { position:relative; height:${ROW}px; padding-right:12px; cursor:pointer; }
-.bs-editor .bs-breakable .bs-num::after { content:''; position:absolute; left:5px; top:5px; width:12px; height:12px;
-    box-sizing:border-box; border-radius:50%; background:#e5534b; opacity:0; }
-.bs-editor .bs-breakable .bs-num:hover::after { opacity:.3; }
-.bs-editor .bs-num.bs-bp::after { opacity:1; }
-.bs-editor .bs-num.bs-bp-cond::after { background:#e5534b radial-gradient(circle,#fff 0 2px,transparent 2.5px); }
-.bs-editor .bs-num.bs-bp-off::after { background:transparent; border:2px solid #e5534b; }
-.bs-editor .bs-num.bs-bp-pending::after { background:transparent; border:2px dashed #9aa1ad; }
-.bs-editor .bs-exec { background:#3d3a1f; }
-.bs-editor .bs-exec.bs-exec-frame { background:#23362b; }
+.bs-editor .bs-num { height:${ROW}px; padding-right:12px; cursor:pointer; background-repeat:no-repeat; }
+.bs-editor .bs-breakable .bs-num:not(.bs-bp):hover { background-image:radial-gradient(circle at 11px 50%,rgba(229,83,75,.3) 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp { background-image:radial-gradient(circle at 11px 50%,#e5534b 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-cond { background-image:radial-gradient(circle at 11px 50%,#fff 2px,#e5534b 2.5px 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-off { background-image:radial-gradient(circle at 11px 50%,transparent 3.5px,#e5534b 4px 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-pending { background-image:radial-gradient(circle at 11px 50%,transparent 3.5px,#9aa1ad 4px 5.5px,transparent 6px); }
+.bs-editor .bs-exec { background-color:#3d3a1f; }
+.bs-editor .bs-exec.bs-exec-frame { background-color:#23362b; }
 .bs-editor .bs-num.bs-exec { color:#f2d675; }
 .bs-editor .bs-num.bs-exec.bs-exec-frame { color:#77e3b5; }
 .bs-editor .bs-current.bs-num { color:#dadce0; }
@@ -218,8 +216,11 @@ export function createEditor(container, {onChange, onSave, onCursor, onBreakpoin
         markLine()
     }
 
+    // Rows are left untouched while nothing is marked.
+    let decorated = false
     function decorate(number, line, at) {
         const mark = marks.get(at)
+        if (!decorated && !mark && at !== execution) return
         number.classList.toggle('bs-bp', !!mark)
         for (const kind of ['cond', 'off', 'pending']) number.classList.toggle('bs-bp-' + kind, mark === kind)
         for (const el of [number, line]) {
@@ -228,7 +229,10 @@ export function createEditor(container, {onChange, onSave, onCursor, onBreakpoin
         }
     }
     function decorateAll() {
+        const live = marks.size > 0 || execution > 0
+        if (live) decorated = true
         for (let i = 0; i < nums.children.length; i++) decorate(nums.children[i], mirror.children[i], first + i + 1)
+        decorated = live
     }
 
     function markLine() {
