@@ -162,11 +162,20 @@ fn after(text: &str, label: &str) -> &str {
     sys.slice(text, i, end)
 }
 
+// Kernel files report no size, so they are read to their end.
+fn kernel(path: &str) -> &str {
+    let mut b = mem.new(256);
+    let mut text = "";
+    if mem.load(&mut b, sys.c(path), 65536) { text = mem.keep(b.p, b.len); }
+    mem.release(&mut b);
+    text
+}
+
 // Cores this process may use, which honours taskset and container limits.
 fn cores() -> usize {
     let forced = number(sys.env("BS_FORGE_JOBS"));
     if forced > 0 { return forced; }
-    let mask = after(sys.read("/proc/self/status", 8192), "Cpus_allowed:");
+    let mask = after(kernel("/proc/self/status"), "Cpus_allowed:");
     let b = mask.as_bytes();
     let mut count: usize = 0;
     let mut i: usize = 0;
@@ -187,18 +196,18 @@ fn cores() -> usize {
 fn budget() -> usize {
     let forced = number(sys.env("BS_FORGE_MEM_MB"));
     if forced > 0 { return forced; }
-    let info = sys.read("/proc/meminfo", 8192);
+    let info = kernel("/proc/meminfo");
     let mut free = number(after(info, "MemAvailable:")) / 1024;
     let mut total = number(after(info, "MemTotal:")) / 1024;
     if free == 0 || total == 0 { return 1536; }
-    let groups = sys.read("/proc/self/cgroup", 8192);
+    let groups = kernel("/proc/self/cgroup");
     let mut group = after(groups, "0::");
     while len(group) > 1 && group.starts_with("/") && !group.contains("..") {
         let base = str_concat("/sys/fs/cgroup", group);
-        let limit = sys.read(sys.join(base, "memory.max"), 64);
+        let limit = kernel(sys.join(base, "memory.max"));
         if len(limit) > 0 && !limit.starts_with("max") {
             let cap = number(limit) / 1048576;
-            let used = number(sys.read(sys.join(base, "memory.current"), 64)) / 1048576;
+            let used = number(kernel(sys.join(base, "memory.current"))) / 1048576;
             let room = if cap > used { cap - used } else { 0 };
             if room < free { free = room; }
             if cap < total { total = cap; }
