@@ -58,7 +58,7 @@ async function build(stage, round, expect) {
   console.log(JSON.stringify(row))
   return { ...row, log: resp.log }
 }
-const clean = () => { for (const d of ['forge-graph', 'forge-res', 'project-model']) fs.rmSync(data + '/' + d, { recursive: true, force: true }); fs.rmSync(project + '/app/build', { recursive: true, force: true }) }
+const clean = () => { for (const d of ['forge-res', 'project-model']) fs.rmSync(data + '/' + d, { recursive: true, force: true }); for (const d of fs.existsSync(data + '/forge-graph') ? fs.readdirSync(data + '/forge-graph') : []) if (d !== 'cds') fs.rmSync(data + '/forge-graph/' + d, { recursive: true, force: true }); fs.rmSync(project + '/app/build', { recursive: true, force: true }) }
 ;(async () => {
   const rows = []
   // Fill the dependency caches outside the timer.
