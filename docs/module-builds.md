@@ -144,6 +144,49 @@ with the peak memory of the whole process tree. `apk-compare.cjs` compares
 packaged files, classes, the merged manifest and the resource table with a
 Gradle build of the same sources.
 
+## Measured
+
+A shared 4-core VM, JDK 17, Kotlin 2.1.21, every run under `MemoryMax=4G`,
+the low-end runs also pinned to 2 cores. Medians of 3 rounds. Peak memory is
+the resident memory of the builder and everything it started, summed; pages
+of a class archive that two compilers map at once are counted twice.
+
+Four modules (app and a Kotlin library in Kotlin, one Kotlin JVM library, one
+Java Android library; 6 graph nodes):
+
+| Build | 2 cores | 2 cores, no archives | 4 cores | Gradle 8.9, warm daemon, 2 cores |
+| --- | --- | --- | --- | --- |
+| Clean | 6.9 s, 430 MiB | 11.1 s, 359 MiB | 5.3 s, 392 MiB | 3.2 to 4.4 s |
+| Unchanged | 10 ms | 10 ms | 10 ms | 1.1 to 1.6 s |
+| String edit | 218 ms, 62 MiB | 216 ms, 61 MiB | 209 ms, 63 MiB | not measured |
+| Body edit in a leaf module | 1.05 s, 95 MiB | 1.4 s, 111 MiB | 1.0 s, 98 MiB | 1.3 to 1.7 s |
+| Body edit in the app | 2.5 s, 264 MiB | 4.1 s, 268 MiB | 2.3 s, 252 MiB | 1.7 to 2.0 s |
+| ABI change in a leaf module | 5.0 s, 266 MiB | 9.4 s, 271 MiB | 4.5 s, 253 MiB | 2.5 to 2.7 s |
+
+The Gradle daemon and its Kotlin daemon held 1.1 to 1.9 GiB between those
+builds, and the first build that starts them took 27 s; a Gradle build
+without a daemon took 46 s. The module graph keeps nothing in memory between
+builds apart from the build helper (about 50 MiB, for two minutes). A warm
+Gradle daemon still compiles faster, because every module here starts its
+compilers cold.
+
+An app over 24 Kotlin Android libraries of 12 classes each (27 graph nodes),
+2 cores: clean 48.7 s with a peak of 588 MiB and 2 compilers at once;
+unchanged 25 ms; a body edit in a bottom module 2.3 s (4 dependents kept by
+their unchanged ABI); an ABI change there 10.5 s (5 nodes); a string edit
+188 ms.
+
+Setup's archive step took 7.5 s and peaked at 600 to 635 MiB.
+
+On the 4-module sample and the same sample with AppCompat, Material and
+okio, the APK has the classes, packaged files and resource table of Gradle's
+APK for the same sources (1,414 and 6,792 classes). The differences: Gradle
+adds `META-INF/com/android/build/gradle/app-metadata.properties`; DEX files
+are per module instead of merged (6 against 4); and three `meta-data`
+entries of the AndroidX startup provider come in another order. The second
+APK installs and starts on an Android 9 emulator and shows text built from
+all three library modules.
+
 ## Limits
 
 - Kotlin and Java compile with the command-line compilers here. The warm
