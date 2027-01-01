@@ -4,7 +4,6 @@ import {icon} from './icons.js'
 import {renderPreview,renderComposePreview} from './preview.js'
 import {createIntelligence} from './intelligence.js'
 import {createProfiler} from './profiler.js'
-import {createDebugger} from './debugger.js'
 import {createWireless} from './wireless.js'
 import {createTerminal} from './terminal.js'
 import {createVcs} from './vcs.js'
@@ -644,11 +643,43 @@ async function loadProject(info) {
 let screenSession, bootTimer, deviceQuery = 0
 const profiler = createProfiler({api,node,button,warn,getSerial:()=>$('device').value})
 const wireless = createWireless({api,refreshDevices})
-const debugSession = createDebugger({
-  api,node,button,icon,warn,status,editor,openFile,tabs,execute,
-  getProject:()=>project,getCurrent:()=>current,getPaths:()=>paths,
-  reveal:()=>{ if (tool !== 'Debug') showTool('Debug') },onEnd:applyHeld
+// The debugger is loaded the first time it is used. A project with saved
+// breakpoints uses it at once, so the gutter shows them.
+let debugCore = null, debugLoad = null
+const debugSaved = () => {
+  try { return JSON.parse(localStorage.getItem('bloodroid.debug:' + project?.root) || '{}').items?.length > 0 }
+  catch { return false }
+}
+const debugReady = () => debugLoad ||= import('./debugger.js').then(m => {
+  debugCore = m.createDebugger({
+    api,node,button,icon,warn,status,editor,openFile,tabs,execute,
+    getProject:()=>project,getCurrent:()=>current,getPaths:()=>paths,
+    reveal:()=>{ if (tool !== 'Debug') showTool('Debug') },onEnd:applyHeld
+  })
+  debugCore.reset()
+  return debugCore
 })
+const debugSession = {
+  active:() => !!debugCore?.active(),
+  key:e => !!debugCore?.key(e),
+  end:result => debugCore?.end(result),
+  begin:async () => (await debugReady()).begin(),
+  shifted:(...a) => debugCore?.shifted(...a),
+  toggle:(...a) => debugReady().then(d => d.toggle(...a)),
+  mount(output) {
+    if (debugCore) return debugCore.mount(output)
+    debugReady().then(d => { if (tool === 'Debug' && output.isConnected) d.mount(output) })
+  },
+  reset() {
+    if (debugCore) debugCore.reset()
+    else if (debugSaved()) debugReady()
+  },
+  opened() {
+    if (debugCore) return debugCore.opened()
+    editor.setBreakpoints(new Map(), /\.(kt|java)$/.test(current?.path || ''))
+    if (debugSaved()) debugReady().then(d => d.opened())
+  }
+}
 function endScreen() {
   screenSession?.close()
   screenSession = null

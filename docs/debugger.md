@@ -45,7 +45,7 @@ While an expression runs, only the paused thread runs. A breakpoint inside a met
 
 The monitor owns the JDWP socket and sleeps in `poll`. Every request and every event from the app runs in a forked child that exits, so class and method tables never accumulate. The Blood runtime does not return memory, so after every 128 wake-ups the monitor starts itself again over the same sockets. Over 600 requests and 150 stops it stayed between 2.4 and 2.9 MiB.
 
-The editor does not poll. One request waits in the monitor until the session's state changes and returns at once when it does.
+The Debug panel's own code is loaded the first time you set a breakpoint, open the panel or start debugging, and at startup only for a project that has saved breakpoints. The editor does not poll. One request waits in the monitor until the session's state changes and returns at once when it does.
 
 ## Internals
 

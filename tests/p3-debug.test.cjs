@@ -97,9 +97,13 @@ async function debug(page) {
 
 browserSuite('Debugger panel', browserTest => {
   browserTest('gutter breakpoints are sent with their classes, follow edits and persist', async page => {
+    const loaded = () => page.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/debugger.js')))
     await launch(page)
+    // Nothing of the debugger is loaded until it is used.
+    assert.equal(await loaded(), false)
     await gutter(page, 5)
     await page.waitForSelector('.bs-num.bs-bp')
+    assert.equal(await loaded(), true)
     assert.equal(await row(page, 5).evaluate(el => el.className.includes('bs-bp')), true)
     let list = await page.evaluate(() => lists.at(-1))
     assert.deepEqual(list, {breakpoints:[{path:file, line:5, enabled:true, condition:'',
