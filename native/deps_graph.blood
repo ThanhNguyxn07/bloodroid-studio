@@ -319,20 +319,35 @@ fn pass(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool 
 }
 
 // Resolve until stable. Errors are left in the world.
+//
+// A run that waits for downloads walks the graph in another order than a
+// run that finds everything in the cache, and so reads other intermediate
+// versions. After downloads, selection therefore starts again from nothing
+// until one whole round needs no download: the cache then holds every file
+// a later offline run reads.
 pub fn resolve(w: &mut deps_data.World, ps: &mut deps_pom.Poms, g: &mut Graph) -> bool {
+    let mut rounds: usize = 0;
     loop {
-        g.passes += 1;
-        if g.passes > 400 {
-            deps_data.fail(w, "version selection did not settle", "");
-            return false;
+        let mut waved = false;
+        loop {
+            g.passes += 1;
+            if g.passes > 400 {
+                deps_data.fail(w, "version selection did not settle", "");
+                return false;
+            }
+            let again = pass(w, ps, g);
+            if deps_data.failed(w) { return false; }
+            if deps_fetch.pending(w) > 0 {
+                if !deps_fetch.wave(w) { return false; }
+                waved = true;
+                continue;
+            }
+            if !again { break; }
         }
-        let again = pass(w, ps, g);
-        if deps_data.failed(w) { return false; }
-        if deps_fetch.pending(w) > 0 {
-            if !deps_fetch.wave(w) { return false; }
-            continue;
-        }
-        if !again { break; }
+        rounds += 1;
+        if !waved || rounds >= 8 { break; }
+        zero(&mut g.sel);
+        zero(&mut g.before);
     }
     // A requested library with no version anywhere is an error, not a gap.
     let mut m: usize = 0;
