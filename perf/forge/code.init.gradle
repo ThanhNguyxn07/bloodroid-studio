@@ -1,0 +1,67 @@
+// Writes what Gradle hands to the Kotlin compiler, KSP and javac for the debug
+// variant of every project into $FORGE_DUMP, one JSON file per task.
+import groovy.json.JsonOutput
+
+def save = { project, kind, map ->
+    def dir = new File(System.getenv('FORGE_DUMP'))
+    dir.mkdirs()
+    new File(dir, (project.path == ':' ? 'root' : project.path.substring(1).replace(':', '_')) + '.' + kind + '.json').text = JsonOutput.prettyPrint(JsonOutput.toJson(map))
+}
+def attempt = { closure -> try { closure() } catch (Throwable e) { 'unreadable: ' + e } }
+
+allprojects { p ->
+    p.tasks.configureEach { t ->
+        if (t.name == 'compileDebugKotlin') {
+            t.doLast {
+                save(p, 'kotlin', [
+                    path: p.path, dir: p.projectDir.absolutePath,
+                    moduleName: attempt { t.compilerOptions.moduleName.get() },
+                    jvmTarget: attempt { t.compilerOptions.jvmTarget.get().target },
+                    languageVersion: attempt { t.compilerOptions.languageVersion.orNull?.version },
+                    freeCompilerArgs: attempt { t.compilerOptions.freeCompilerArgs.get() },
+                    sources: attempt { t.sources.files*.absolutePath },
+                    javaSources: attempt { t.javaSources.files*.absolutePath },
+                    libraries: attempt { t.libraries.files*.absolutePath },
+                    pluginClasspath: attempt { t.pluginClasspath.files*.absolutePath },
+                    pluginOptions: attempt { t.pluginOptions.get().collectMany { c -> c.allOptions().collectMany { id, opts -> opts.collect { o -> 'plugin:' + id + ':' + o.key + '=' + o.value } } } },
+                    destination: attempt { t.destinationDirectory.get().asFile.absolutePath },
+                ])
+            }
+        }
+        if (t.name == 'kspDebugKotlin') {
+            t.doLast {
+                save(p, 'ksp', [
+                    path: p.path, type: t.class.name,
+                    tool: attempt { t.kspClasspath.files*.absolutePath },
+                    processors: attempt { t.kspConfig.processorClasspath.files*.absolutePath },
+                    options: attempt { t.kspConfig.processorOptions.get() },
+                    libraries: attempt { t.kspConfig.libraries.files*.absolutePath },
+                    sourceRoots: attempt { t.kspConfig.sourceRoots.files*.absolutePath },
+                    javaSourceRoots: attempt { t.kspConfig.javaSourceRoots.files*.absolutePath },
+                    kotlinOutput: attempt { t.kspConfig.kotlinOutputDir.get().asFile.absolutePath },
+                    javaOutput: attempt { t.kspConfig.javaOutputDir.get().asFile.absolutePath },
+                ])
+            }
+        }
+        if (t.name == 'compileDebugJavaWithJavac') {
+            t.doLast {
+                save(p, 'java', [
+                    path: p.path,
+                    sources: attempt { t.source.files*.absolutePath },
+                    classpath: attempt { t.classpath.files*.absolutePath },
+                    args: attempt { t.options.compilerArgs },
+                    processors: attempt { t.options.annotationProcessorPath?.files*.absolutePath },
+                    source: attempt { t.sourceCompatibility }, target: attempt { t.targetCompatibility },
+                    destination: attempt { t.destinationDirectory.get().asFile.absolutePath },
+                ])
+            }
+        }
+    }
+}
+
+// Use the build tools that are installed. Nothing is downloaded into the SDK.
+allprojects { p ->
+    p.plugins.withId('com.android.base') {
+        if (System.getenv('FORGE_BUILD_TOOLS')) p.android.buildToolsVersion = System.getenv('FORGE_BUILD_TOOLS')
+    }
+}

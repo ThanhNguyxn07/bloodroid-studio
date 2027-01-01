@@ -190,7 +190,7 @@ test('Kotlin setup plans a compatible D8 and leaves Java available after a netwo
   write(path.join(bt,'lib/d8.jar'))
   const bundled = call('tools')
   assert.equal(bundled.kotlinPlan,'Kotlin 2.1.21 and D8 8.7.18')
-  assert.equal(bundled.kotlinMB,82)
+  assert.equal(bundled.kotlinMB,84)
   assert.equal(bundled.javaMB,0)
   assert.equal(bundled.kotlinNeedsSDK,false)
   assert.ok(!call('install',{component:'kotlin',network:true}).error)

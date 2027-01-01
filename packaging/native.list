@@ -14,3 +14,5 @@ guest/runner
 native/diagnostics
 native/terminal
 native/vcs
+native/model
+native/logcat

@@ -323,6 +323,18 @@ pub fn start(args: &Vec<&str>, dir: &str, log: &str) -> i32 {
     System.close(fd);
     pid
 }
+// A child that logs to a file and stays in this process group under a
+// session, so stopping the worker stops it too.
+pub fn child(args: &Vec<&str>, dir: &str, log: &str) -> i32 {
+    if !valid(log) { return -1; }
+    let fd = System.open(c(log),output_flags(),384);
+    if fd < 0 { return -1; }
+    let input = System.open(c("/dev/null"),0,0);
+    let pid = launch_fds(args,dir,input,fd,fd,str_len(env("BS_SESSION")) == 0);
+    System.close(input);
+    System.close(fd);
+    pid
+}
 pub fn alive(pid: i32) -> bool {
     if pid < 2 { return false; }
     let mut status = 0;
@@ -509,4 +521,15 @@ pub fn lock(path: &str, exclusive: bool, wait: bool) -> i32 {
 }
 pub fn unlock(fd: i32) {
     if fd >= 0 { System.flock(fd,8); System.close(fd); }
+}
+
+// Start a job with caller-owned descriptors (e.g. the debugger's FIFO).
+pub fn launch(args: &Vec<&str>, dir: &str, input: i32, stdout: i32, stderr: i32) -> i32 {
+    launch_fds(args,dir,input,stdout,stderr,true)
+}
+
+// Start a job with caller-owned descriptors that stays in the caller's
+// session when Studio owns it, so a cancelled request also ends the job.
+pub fn job(args: &Vec<&str>, dir: &str, input: i32, stdout: i32, stderr: i32) -> i32 {
+    launch_fds(args,dir,input,stdout,stderr,str_len(env("BS_SESSION")) == 0)
 }
