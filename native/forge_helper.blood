@@ -1,0 +1,421 @@
+// Client and launcher for the on-demand JVM in forge/ForgeHelper.java.
+// The JVM signs, verifies and merges manifests without a process start per
+// step. It is optional: every caller keeps a command-line path for when the
+// helper is absent, still starting, stale or returns an error.
+bridge "C" HelperOS {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn connect(fd: i32, address: *const u8, size: i32) -> i32;
+    fn shutdown(fd: i32, how: i32) -> i32;
+    fn lstat(path: *const u8, dst: *mut u8) -> i32;
+    fn execv(path: *const u8, args: *mut u8) -> i32;
+    fn poll(fds: *mut i32, n: i32, ms: i32) -> i32;
+    fn read(fd: i32, dst: *mut u8, n: i64) -> i64;
+    fn calloc(n: i64, size: i64) -> *mut u8;
+    fn usleep(micros: i32) -> i32;
+}
+
+// state: 0 done, 1 the helper reported an error, 2 no usable helper.
+pub struct Reply {
+    pub state: i32,
+    pub text: &str,
+}
+
+fn none() -> Reply { Reply { state:2, text:"" } }
+
+pub fn enabled() -> bool { !str_eq(sys.env("BS_FORGE_HELPER"), "0") }
+
+pub fn pause(ms: i32) { HelperOS.usleep(ms * 1000); }
+
+fn home() -> &str {
+    let data = sys.env("BS_DATA");
+    if !data.starts_with("/") || sys.is_link(data) { return ""; }
+    let dir = sys.join(data, "forge-helper");
+    if sys.is_link(dir) || !sys.mkdirs(dir) { return ""; }
+    dir
+}
+
+// One helper per Studio window. The window removes its session directory on
+// exit and the helper stops when its socket disappears.
+pub fn socket_path() -> &str {
+    let session = sys.env("BS_SESSION");
+    let dir = if session.starts_with("/") && sys.is_dir(session) && !sys.is_link(session) { session } else { home() };
+    // sockaddr_un holds 104 bytes on Darwin and 108 on Linux, with a NUL.
+    if str_len(dir) == 0 || str_len(dir) > 90 { return ""; }
+    sys.join(dir, "forge.sock")
+}
+
+// Everything except the access time, which changes whenever a JVM reads a jar.
+pub fn stat_id(path: &str) -> &str {
+    let mut info = [0i64; 32];
+    if HelperOS.lstat(sys.c(path), &mut info as *mut u8) != 0 { return ""; }
+    let platform = sys.platform();
+    let access: usize = if platform == 0 { 9 } else if platform == 1 { 3 } else { 4 };
+    let mut result = path;
+    let mut i: usize = 0;
+    while i < 15 {
+        if i != access && i != access + 1 {
+            result = json.cat(result, ":", json.cat(int_to_string(info[i] as i32), "/", int_to_string((info[i] >> 32) as i32)));
+        }
+        i += 1;
+    }
+    result
+}
+
+pub fn signer_jar() -> &str {
+    let path = sys.real(apk.tool("apksigner"));
+    if str_len(path) == 0 { return ""; }
+    let jar = sys.join(sys.parent(path), "lib/apksigner.jar");
+    if sys.is_file(jar) && !sys.is_link(jar) { return jar; }
+    let flat = sys.join(sys.parent(path), "apksigner.jar");
+    if sys.is_file(flat) && !sys.is_link(flat) { return flat; }
+    ""
+}
+
+// Google's manifest merger 31.7.3 and what it loads, as shipped with the
+// Android Gradle plugin 8.7.3 that Studio installs. Only these exact files
+// may join the helper classpath.
+fn pin(index: i32) -> &str {
+    if index == 0 { return "com.android.tools.build manifest-merger 31.7.3 f1a6e56adbd557d6bf34447a62ff4680642c799c397a4bc14a81256bd961e6ab"; }
+    if index == 1 { return "com.android.tools common 31.7.3 abb5b2f28954ac09dcfb5d192e355af41236c8337afc08b16aa1adc0e8aebf63"; }
+    if index == 2 { return "com.android.tools sdk-common 31.7.3 4fa44a7d9675df13da614dee512df90ad3e4308d0addb32ead99f57ce58f675f"; }
+    if index == 3 { return "com.android.tools sdklib 31.7.3 0a3f7097a4a00b384046b783b7053a59ec0bd92256ab84baa6bd807aa02858b3"; }
+    if index == 4 { return "com.google.code.gson gson 2.11.0 57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b"; }
+    if index == 5 { return "com.google.guava guava 32.0.1-jre bd7fa227591fb8509677d0d1122cf95158f3b8a9f45653f58281d879f6dc48c5"; }
+    if index == 6 { return "com.google.guava failureaccess 1.0.1 a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26"; }
+    if index == 7 { return "net.sf.kxml kxml2 2.3.0 f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2"; }
+    if index == 8 { return "org.jetbrains.kotlin kotlin-stdlib 2.1.21 263bdc679e1f62012db7b091796279b6d71cf36f4797a98ff1ace05835f201c8"; }
+    ""
+}
+
+fn word(text: &str, index: usize) -> &str {
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    loop {
+        let end = scaffold.find(text, start, " ");
+        if i == index { return sys.slice(text, start, end); }
+        if end >= str_len(text) as usize { return ""; }
+        start = end + 1;
+        i += 1;
+    }
+    ""
+}
+
+fn regular(path: &str) -> bool { path.starts_with("/") && sys.is_file(path) && !sys.is_link(path) }
+
+// A flat directory of jars, or a Gradle module cache with one directory
+// per artifact checksum.
+fn locate(root: &str, group: &str, artifact: &str, release: &str) -> &str {
+    if !root.starts_with("/") { return ""; }
+    let name = str_concat(json.cat(artifact, "-", release), ".jar");
+    let flat = sys.join(root, name);
+    if regular(flat) { return flat; }
+    let dir = sys.join(sys.join(sys.join(sys.join(root, "modules-2/files-2.1"), group), artifact), release);
+    let sums = sys.list(dir);
+    let mut i: usize = 0;
+    while i < sums.len() {
+        let file = sys.join(sys.join(dir, sums[i]), name);
+        if regular(file) { return file; }
+        i += 1;
+    }
+    ""
+}
+
+// The complete merger classpath, or nothing.
+pub fn merger() -> Vec<&str> {
+    let mut roots: Vec<&str> = Vec.new();
+    roots.push(sys.env("BS_MERGER_DIR"));
+    roots.push(sys.join(sys.env("BS_DATA"), "manifest-merger/31.7.3"));
+    roots.push(sys.join(sys.env("BS_DATA"), "kotlin/2.1.21"));
+    roots.push(sys.join(sys.env("BS_DATA"), "gradle-home/caches"));
+    if str_len(sys.env("GRADLE_USER_HOME")) > 0 { roots.push(sys.join(sys.env("GRADLE_USER_HOME"), "caches")); }
+    roots.push(sys.env("GRADLE_RO_DEP_CACHE"));
+    let mut jars: Vec<&str> = Vec.new();
+    let mut i: i32 = 0;
+    loop {
+        let item = pin(i);
+        if str_len(item) == 0 { break; }
+        let mut found = "";
+        let mut r: usize = 0;
+        while r < roots.len() && str_len(found) == 0 {
+            found = locate(roots[r], word(item, 0), word(item, 1), word(item, 2));
+            r += 1;
+        }
+        if str_len(found) == 0 || found.contains(":") || !scaffold.printable(found) { return Vec.new(); }
+        jars.push(found);
+        i += 1;
+    }
+    jars
+}
+
+fn pinned(jars: &Vec<&str>) -> bool {
+    if jars.len() == 0 { return false; }
+    let mut args = artifact_digest.checksum();
+    apk.extend(&mut args, jars);
+    let list = sys.run(&args, "", "", 60000, 65536);
+    if list.code != 0 || list.truncated || list.timed_out { return false; }
+    let mut at: usize = 0;
+    let mut i: i32 = 0;
+    let mut n: usize = 0;
+    while n < jars.len() {
+        if at < str_len(list.out) as usize && list.out.as_bytes()[at] == 92 { at += 1; }
+        if !str_eq(sys.slice(list.out, at, at + 64), word(pin(i), 3)) { return false; }
+        at = scaffold.find(list.out, at, "\n") + 1;
+        i += 1;
+        n += 1;
+    }
+    true
+}
+
+fn source(name: &str) -> &str { sys.join(sys.join(sys.env("BS_APP"), "forge"), name) }
+
+fn files(merger: &Vec<&str>) -> Vec<&str> {
+    let mut list: Vec<&str> = Vec.new();
+    list.push(sys.real(sys.which("java")));
+    list.push(sys.real(sys.which("javac")));
+    list.push(source("ForgeHelper.java"));
+    list.push(source("ForgeSign.java"));
+    list.push(source("ForgeMerge.java"));
+    let jar = signer_jar();
+    if str_len(jar) > 0 { list.push(jar); }
+    apk.extend(&mut list, merger);
+    list
+}
+
+// A cheap name for the exact tools a running helper was started with. It is
+// not a content digest. The launcher verifies pinned jars before use.
+pub fn identity(merger: &Vec<&str>) -> &str {
+    let list = files(merger);
+    let mut all = mem.new(4096);
+    mem.put(&mut all, "forge-helper-v1\n");
+    let mut i: usize = 0;
+    while i < list.len() {
+        let id = stat_id(list[i]);
+        if i < 3 && str_len(id) == 0 { return ""; }
+        mem.put(&mut all, id);
+        mem.push(&mut all, 10);
+        i += 1;
+    }
+    let mut out = mem.new(64);
+    mem.hash(&mut out, all.p, all.len);
+    mem.keep(out.p, out.len)
+}
+
+fn connect() -> i32 {
+    let path = socket_path();
+    if str_len(path) == 0 || !sys.is_socket(path) { return -1; }
+    let fd = HelperOS.socket(1, 1, 0);
+    if fd < 0 { return -1; }
+    let address = HelperOS.calloc(112, 1);
+    let mac = sys.mac();
+    if mac { mem.set(address, 0, 106); mem.set(address, 1, 1); } else { mem.set(address, 0, 1); }
+    let bytes = path.as_bytes();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        mem.set(address, i + 2, bytes[i]);
+        i += 1;
+    }
+    if HelperOS.connect(fd, address as *const u8, 110) != 0 {
+        sys.close(fd);
+        return -1;
+    }
+    fd
+}
+
+pub fn running() -> bool {
+    let fd = connect();
+    if fd < 0 { return false; }
+    sys.close(fd);
+    true
+}
+
+fn body(lines: &Vec<&str>, id: &str) -> &str {
+    let mut text = mem.new(1024);
+    mem.put(&mut text, id);
+    mem.push(&mut text, 10);
+    let mut i: usize = 0;
+    while i < lines.len() {
+        // One argument per line. Reject anything that could start another.
+        if lines[i].contains("\n") { return ""; }
+        mem.put(&mut text, lines[i]);
+        mem.push(&mut text, 10);
+        i += 1;
+    }
+    mem.keep(text.p, text.len)
+}
+
+// Send without waiting for the result, e.g. to warm the signer while the
+// compilers run.
+pub fn post(lines: &Vec<&str>, id: &str) -> bool {
+    let text = body(lines, id);
+    if !enabled() || str_len(id) == 0 || str_len(text) == 0 { return false; }
+    let fd = connect();
+    if fd < 0 { return false; }
+    let sent = sys.write_fd(fd, text);
+    HelperOS.shutdown(fd, 1);
+    sys.close(fd);
+    sent
+}
+
+pub fn request(lines: &Vec<&str>, id: &str, timeout_ms: i32) -> Reply {
+    let text = body(lines, id);
+    if !enabled() || str_len(id) == 0 || str_len(text) == 0 { return none(); }
+    let fd = connect();
+    if fd < 0 { return none(); }
+    if !sys.write_fd(fd, text) || HelperOS.shutdown(fd, 1) != 0 {
+        sys.close(fd);
+        return none();
+    }
+    let end = sys.now_ms() + timeout_ms as i64;
+    let cap: i64 = 65536;
+    let buffer = HelperOS.calloc(cap + 1, 1);
+    let mut size: i64 = 0;
+    let mut complete = false;
+    loop {
+        let left = end - sys.now_ms();
+        if left <= 0 { break; }
+        let mut fds = [fd, 1];
+        if HelperOS.poll(&mut fds as *mut i32, 1, left as i32) <= 0 { continue; }
+        if size == cap { complete = true; break; }
+        let n = HelperOS.read(fd, mem.at(buffer, size as usize), cap - size);
+        if n < 0 { break; }
+        if n == 0 { complete = true; break; }
+        size += n;
+    }
+    sys.close(fd);
+    if !complete { return none(); }
+    let reply = mem.keep(buffer, size as usize);
+    if reply.starts_with("ok\n") { return Reply { state:0, text:sys.slice(reply, 3, str_len(reply) as usize) }; }
+    if reply.starts_with("error\n") { return Reply { state:1, text:sys.slice(reply, 6, str_len(reply) as usize) }; }
+    none()
+}
+
+// Start the launcher without waiting for it. It compiles the helper once per
+// tool set and then becomes the JVM. Concurrent starts leave one helper.
+pub fn start() { begin(false); }
+
+// Compile the helper classes for later builds without starting the JVM.
+pub fn stage() { begin(true); }
+
+fn begin(classes: bool) {
+    let path = socket_path();
+    if !enabled() || str_len(path) == 0 || running() { return; }
+    let program = sys.join(sys.env("BS_BIN"), "builder");
+    if str_len(sys.which(program)) == 0 || !sys.is_file(source("ForgeHelper.java")) { return; }
+    let mut args = apk.command(program);
+    args.push("forge-helper");
+    if classes { args.push("classes"); }
+    sys.start(&args, sys.parent(path), sys.join(sys.parent(path), "forge.log"));
+}
+
+// A whole number from the environment, or the default.
+fn setting(name: &str, fallback: &str, digits: usize) -> &str {
+    let value = sys.env(name);
+    let bytes = value.as_bytes();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] < 48 || bytes[i] > 57 { return fallback; }
+        i += 1;
+    }
+    if bytes.len() == 0 || bytes.len() > digits { return fallback; }
+    value
+}
+
+// Two minutes cover the pause between an edit and the next build. A weak
+// laptop gets the memory back soon after.
+fn idle_ms() -> &str { setting("BS_FORGE_IDLE_MS", "5000", 7) }
+
+// Signing and manifest merging fit in 96 MiB. Later tools may ask for more.
+fn heap() -> &str { json.cat("-Xmx", setting("BS_FORGE_HEAP_MB", "96", 4), "m") }
+
+fn exec(args: &Vec<&str>) {
+    let argv = HelperOS.calloc((args.len() as i64) + 1, 8);
+    let mut i: usize = 0;
+    while i < args.len() {
+        @unsafe { ptr_write_i64((argv as usize) as u64 + (i as u64) * 8, (sys.c(args[i]) as usize) as i64); }
+        i += 1;
+    }
+    HelperOS.execv(sys.c(args[0]), argv);
+}
+
+fn classpath(dir: &str, merger: &Vec<&str>) -> &str {
+    let mut cp = dir;
+    let jar = signer_jar();
+    if str_len(jar) > 0 { cp = json.cat(cp, ":", jar); }
+    let mut i: usize = 0;
+    while i < merger.len() {
+        cp = json.cat(cp, ":", merger[i]);
+        i += 1;
+    }
+    cp
+}
+
+// Whether a start only has to boot the JVM.
+pub fn compiled(id: &str) -> bool {
+    let root = home();
+    str_len(id) > 0 && str_len(root) > 0 && str_len(socket_path()) > 0 &&
+        sys.is_file(sys.join(sys.join(root, id), "ForgeHelper.class"))
+}
+
+pub fn id() -> &str {
+    if !enabled() { return ""; }
+    identity(&merger())
+}
+
+// Runs detached as `builder forge-helper`. Returns only on failure.
+pub fn launch(classes: bool) -> &str {
+    let path = socket_path();
+    let root = home();
+    let merger = merger();
+    let id = identity(&merger);
+    if !enabled() || str_len(path) == 0 || str_len(root) == 0 || str_len(id) == 0 { return "Helper unavailable"; }
+    // The descriptor stays open in the JVM, so one helper holds the lock.
+    if sys.lock(sys.join(sys.parent(path), "forge.lock"), true, false) < 0 { return "Helper already starting"; }
+    let java = sys.real(sys.which("java"));
+    let javac = sys.real(sys.which("javac"));
+    let dir = sys.join(root, id);
+    // The classes exist only for jars that matched their pins when compiled.
+    let stamp = sys.join(dir, "merger");
+    let mut libs: Vec<&str> = Vec.new();
+    if sys.is_file(stamp) || (!sys.is_file(sys.join(dir, "ForgeHelper.class")) && pinned(&merger)) { libs = merger; }
+    if !sys.is_file(sys.join(dir, "ForgeHelper.class")) {
+        let work = apk.temp(root);
+        if str_len(work) == 0 { return "Cannot stage helper classes"; }
+        let mut args = apk.command(javac);
+        args.push("-J-XX:TieredStopAtLevel=1");
+        args.push("-proc:none"); args.push("-nowarn");
+        args.push("-encoding"); args.push("UTF-8");
+        args.push("-d"); args.push(work);
+        args.push("-cp"); args.push(classpath(work, &libs));
+        args.push(source("ForgeHelper.java"));
+        if str_len(signer_jar()) > 0 { args.push(source("ForgeSign.java")); }
+        if libs.len() > 0 { args.push(source("ForgeMerge.java")); }
+        let error = apk.step(&args, work);
+        if str_len(error) > 0 || !sys.is_file(sys.join(work, "ForgeHelper.class")) {
+            apk.cleanup(work);
+            return str_concat("Cannot compile helper. ", error);
+        }
+        if libs.len() > 0 && !sys.write(sys.join(work, "merger"), "verified\n") { return "Cannot stage helper classes"; }
+        // Another launcher may have published the same classes first.
+        if !sys.rename(work, dir) { apk.cleanup(work); }
+        if !sys.is_file(sys.join(dir, "ForgeHelper.class")) { return "Cannot publish helper classes"; }
+    }
+    if classes { return "Helper classes ready"; }
+    let mut args = apk.command(java);
+    // A small start heap, the light compiler and two malloc arenas keep the
+    // idle helper near 50 MiB. Signing takes about 20 ms longer for it.
+    sys.setenv("MALLOC_ARENA_MAX", "2");
+    args.push(heap()); args.push("-Xms4m"); args.push("-Xss512k");
+    args.push("-XX:TieredStopAtLevel=1"); args.push("-XX:CICompilerCount=1"); args.push("-XX:-UsePerfData");
+    args.push("-XX:+UseSerialGC");
+    args.push("-XX:MinHeapFreeRatio=10"); args.push("-XX:MaxHeapFreeRatio=30");
+    args.push("-XX:MaxMetaspaceSize=96m");
+    args.push("-XX:ReservedCodeCacheSize=32m");
+    args.push("-Djava.awt.headless=true");
+    args.push("-cp"); args.push(classpath(dir, &libs));
+    args.push("ForgeHelper");
+    args.push(path);
+    args.push(idle_ms());
+    args.push(id);
+    exec(&args);
+    "Cannot start helper"
+}
