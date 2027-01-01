@@ -17,9 +17,6 @@ a warm JVM.
   in memory after a build.
 - The first build on a machine signs with `apksigner` and compiles the
   helper classes once it is done, so that no two JVMs overlap.
-- The helper classes live in one jar. The JVM writes a class archive next
-  to it on its first exit and maps it on later starts, which roughly halves
-  the start and lowers its memory.
 - A helper that no build stops exits after five seconds without a request
   (`BS_FORGE_IDLE_MS`), when
   its socket file is removed or replaced, and when the Studio window

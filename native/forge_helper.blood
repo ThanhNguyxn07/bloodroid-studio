@@ -186,7 +186,7 @@ fn files(merger: &Vec<&str>) -> Vec<&str> {
 pub fn identity(merger: &Vec<&str>) -> &str {
     let list = files(merger);
     let mut all = mem.new(4096);
-    mem.put(&mut all, "forge-helper-v2\n");
+    mem.put(&mut all, "forge-helper-v1\n");
     let mut i: usize = 0;
     while i < list.len() {
         let id = stat_id(list[i]);
@@ -394,13 +394,6 @@ pub fn launch(classes: bool) -> &str {
             apk.cleanup(work);
             return str_concat("Cannot compile helper. ", error);
         }
-        // A jar lets the JVM keep a class archive, which halves its start.
-        let packed = str_concat(work, ".jar");
-        let mut pack = apk.command(sys.join(sys.parent(javac), "jar"));
-        pack.push("--create"); pack.push("--no-compress"); pack.push("--file"); pack.push(packed);
-        pack.push("-C"); pack.push(work); pack.push(".");
-        if str_len(apk.step(&pack, work)) == 0 { sys.rename(packed, sys.join(work, "helper.jar")); }
-        sys.remove(packed);
         if libs.len() > 0 && !sys.write(sys.join(work, "merger"), "verified\n") { return "Cannot stage helper classes"; }
         // Another launcher may have published the same classes first.
         if !sys.rename(work, dir) { apk.cleanup(work); }
@@ -418,14 +411,7 @@ pub fn launch(classes: bool) -> &str {
     args.push("-XX:MaxMetaspaceSize=96m");
     args.push("-XX:ReservedCodeCacheSize=32m");
     args.push("-Djava.awt.headless=true");
-    let jar = sys.join(dir, "helper.jar");
-    if sys.is_file(jar) {
-        // Written on the first exit, mapped on every later start.
-        let archive = sys.join(dir, "classes.jsa");
-        args.push(str_concat(if sys.is_file(archive) { "-XX:SharedArchiveFile=" } else { "-XX:ArchiveClassesAtExit=" }, archive));
-        args.push("-Xlog:disable"); args.push("-Xlog:all=error:stderr");
-    }
-    args.push("-cp"); args.push(classpath(if sys.is_file(jar) { jar } else { dir }, &libs));
+    args.push("-cp"); args.push(classpath(dir, &libs));
     args.push("ForgeHelper");
     args.push(path);
     args.push(idle_ms());
