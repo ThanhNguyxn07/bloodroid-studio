@@ -11,12 +11,15 @@ mod gradle_syntax;
 mod gradle_toml;
 mod gradle_model;
 mod project_model;
+mod model_store;
 mod mem;
 mod forge_helper;
 mod forge_zip;
 mod forge_manifest;
 mod forge_res;
 mod forge_pack;
+mod forge_abi;
+mod forge_graph;
 
 fn create_file(path: &str, text: &str) -> bool {
     sys.mkdirs(sys.parent(path)) && sys.create(path, text)
@@ -331,6 +334,15 @@ fn build(req: &str) -> &str {
     if simple { suffix = scaffold.trim(sys.slice(script, str_len(prefix) as usize, str_len(script) as usize)); }
     if custom_project(root,src) || (str_len(suffix) > 0 && !suffix.starts_with("dependencies")) ||
        (!simple && (sys.exists(sys.join(root,"settings.gradle")) || sys.exists(sys.join(root,"app/build.gradle")))) {
+        // An app with modules or its own scripts builds as a module graph
+        // when the project model describes all of it.
+        if !str_eq(sys.env("BS_FORGE_GRAPH"), "0") {
+            let graph = forge_graph.build(root, output);
+            if str_len(graph.result) > 0 { return graph.result; }
+            if str_len(graph.reason) > 0 {
+                return gradle(root, output, json.cat("Custom Android build requires Gradle. ", graph.reason, "."));
+            }
+        }
         return gradle(root, output, "Custom Android build requires Gradle.");
     }
     if linked(src, root) { return apk.fail("Refusing symlink in source path"); }
@@ -399,6 +411,7 @@ fn main() -> i32 {
         println_str(forge_helper.launch());
         return 1;
     }
+    if str_eq(args_get(1), "module") { return forge_graph.work(args_get(2)); }
     let req = json.read();
     if !json.valid(req) { println_str(json.error("Invalid request")); return 0; }
     if str_eq(args_get(1), "create") { println_str(create(req)); }

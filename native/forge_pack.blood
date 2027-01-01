@@ -54,6 +54,12 @@ pub fn pack(work: &str, log: &mut String) -> Packed {
         return Packed { error:apk.pack(work, log), attested:"" };
     }
     apk.timing(log, "Package and align", start);
+    sign(work, log)
+}
+
+// Signs and verifies `aligned.apk` in `work` into `signed.apk`.
+pub fn sign(work: &str, log: &mut String) -> Packed {
+    let aligned = sys.join(work, "aligned.apk");
     let signing = sys.now_ms();
     let mut lines = key_lines("sign");
     lines.push(str_concat("in=", aligned));
