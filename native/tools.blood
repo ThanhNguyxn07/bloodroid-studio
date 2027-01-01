@@ -235,9 +235,60 @@ fn kotlin_jar(index: i32) -> Package {
         "ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478"); }
     if index == 7 { return maven("org/jetbrains/kotlin", "kotlin-compiler-embeddable", "2.1.21", 56958642,
         "67a2e3673765f097725608cc7c843b0d8fdd94bd9af41327211361614aa57d49"); }
+    // The Build Tools API keeps the compiler loaded in the build helper and
+    // compiles only what an edit changed. The helper checks these digests
+    // itself, and a build without them uses the command-line compiler.
+    if index == 9 { return maven("org/jetbrains/kotlin", "kotlin-build-tools-api", "2.1.21", 38784,
+        "06bb6b3671d4bc3ba74c0e0efabbdcd555ccc2d4cc2ef67cd309c5738c8d1e54"); }
+    if index == 10 { return maven("org/jetbrains/kotlin", "kotlin-build-tools-impl", "2.1.21", 54480,
+        "e6c7f18a3228f56ca91400a54ddad21e1d789a9f9a07263b560c8c95347c63cd"); }
+    if index == 11 { return maven("org/jetbrains/kotlin", "kotlin-compiler-runner", "2.1.21", 19830,
+        "70a8972bb7be1b2bb098c9a5da70bec1dd44cb104d4da1aa6e33dc551028d49a"); }
+    if index == 12 { return maven("org/jetbrains/kotlin", "kotlin-daemon-client", "2.1.21", 242642,
+        "3070dd0359efe4a1348c0ce9b95b0324799765598bb7b6876f1549ab5347e94f"); }
+    // Compiler plugins of the same release: Compose, kotlinx.serialization, Parcelize.
+    if index == 13 { return maven("org/jetbrains/kotlin", "kotlin-compose-compiler-plugin-embeddable", "2.1.21", 859101,
+        "6719d2dd7620ae8cfd151b56d2d3c0cae57e642d2e728b272a0e86d18423276f"); }
+    if index == 14 { return maven("org/jetbrains/kotlin", "kotlin-serialization-compiler-plugin-embeddable", "2.1.21", 556989,
+        "d21480ecec14e022da202afbc409167c53c64ff640bfb21902230fedc6285de1"); }
+    if index == 15 { return maven("org/jetbrains/kotlin", "kotlin-parcelize-compiler", "2.1.21", 377586,
+        "0dfcb04c6150827dff861a58defada9485b1525a877bfaa20fcb0f0a90abe846"); }
     // D8 from Build Tools 34 cannot reliably parse Kotlin 2.1 metadata.
     maven("com/android/tools", "r8", "8.7.18", 17650417,
         "58366f77067207c39a17d469de7b05701d2877212a9c55201bcb0af43e59e903")
+}
+// Annotation processing is a separate, larger download: KSP for Room, Hilt
+// and Moshi, and kapt for projects that still use it.
+fn processor_jar(index: i32) -> Package {
+    if index == 0 { return maven("com/google/devtools/ksp", "symbol-processing-aa-embeddable", "2.1.21-2.0.2", 59802718,
+        "ed23ab53bcd44a9aa7a9ef1743d4ceccd7bc91875439d60621052a462ce3712e"); }
+    if index == 1 { return maven("com/google/devtools/ksp", "symbol-processing-api", "2.1.21-2.0.2", 122180,
+        "588d17c4ea982b11028c2c82cb1d7300d269023a8068009f9ae9fb2c9c20c6d9"); }
+    if index == 2 { return maven("com/google/devtools/ksp", "symbol-processing-common-deps", "2.1.21-2.0.2", 118608,
+        "3d642180be184646ece9c6e7184900d92f84f8080dab838a6db69c0f8acdd6e9"); }
+    maven("org/jetbrains/kotlin", "kotlin-annotation-processing-embeddable", "2.1.21", 8250342,
+        "cbf3fe1727f40779025c76d1391ef5d0e87d7424029fdb7d8558c913693efe73")
+}
+fn processor_path(index: i32) -> &str {
+    if index == 3 { return sys.join(data("kotlin/2.1.21"),processor_jar(index).name); }
+    sys.join(data("ksp/2.1.21-2.0.2"),processor_jar(index).name)
+}
+fn processors_ready() -> bool {
+    let mut i: i32 = 0;
+    while i < 4 {
+        if !sys.is_file(processor_path(i)) || sys.is_link(processor_path(i)) { return false; }
+        i += 1;
+    }
+    true
+}
+// Whether the jars for incremental Kotlin builds and compiler plugins are in place.
+fn kotlin_incremental() -> bool {
+    let mut i: i32 = 9;
+    while i < 16 {
+        if !sys.is_file(kotlin_path(i)) || sys.is_link(kotlin_path(i)) { return false; }
+        i += 1;
+    }
+    true
 }
 fn kotlin_dir() -> &str { data("kotlin/2.1.21") }
 fn kotlin_path(index: i32) -> &str { sys.join(kotlin_dir(),kotlin_jar(index).name) }
@@ -369,7 +420,7 @@ fn environment(a: &Android, java: &str, cp: &str) -> &str {
 fn requires_terms(component: &str, a: &Android) -> bool {
     if str_eq(component,"adb") { return true; }
     if str_eq(component,"gradle") { return empty(a.platform35) || empty(a.tools34); }
-    (str_eq(component,"java") || str_eq(component,"kotlin")) && (empty(a.jar) || empty(a.tools))
+    (str_eq(component,"java") || str_eq(component,"kotlin") || str_eq(component,"processors")) && (empty(a.jar) || empty(a.tools))
 }
 
 fn plan(component: &str, a: &Android, java: &str, cp: &str) -> &str {
@@ -382,9 +433,13 @@ fn plan(component: &str, a: &Android, java: &str, cp: &str) -> &str {
     if (gradle && empty(a.tools34)) || (!gradle && empty(a.tools)) {
         items = append(items,", ","Build Tools 34");
     }
-    if str_eq(component,"kotlin") && empty(cp) {
+    let kotlin = str_eq(component,"kotlin") || str_eq(component,"processors");
+    if kotlin && empty(cp) {
         items = append(items,", ","Kotlin 2.1.21 and D8 8.7.18");
+    } else if kotlin && !kotlin_incremental() {
+        items = append(items,", ","Kotlin incremental build tools and compiler plugins");
     }
+    if str_eq(component,"processors") && !processors_ready() { items = append(items,", ","KSP 2.0.2 and kapt"); }
     if gradle && empty(gradle_dist()) { items = append(items,", ","Gradle 8.9"); }
     items
 }
@@ -395,9 +450,13 @@ fn estimate(component: &str, a: &Android, java: &str, cp: &str) -> &str {
     if empty(java) { mb += if mac() { 187 } else { 210 }; }
     if (gradle && empty(a.platform35)) || (!gradle && empty(a.jar)) { mb += 65; }
     if (gradle && empty(a.tools34)) || (!gradle && empty(a.tools)) { mb += if mac() { 77 } else { 62 }; }
-    if str_eq(component,"kotlin") && empty(cp) {
-        mb += 82;
+    let kotlin = str_eq(component,"kotlin") || str_eq(component,"processors");
+    if kotlin && empty(cp) {
+        mb += 84;
+    } else if kotlin && !kotlin_incremental() {
+        mb += 3;
     }
+    if str_eq(component,"processors") && !processors_ready() { mb += 66; }
     if gradle && empty(gradle_dist()) { mb += 137; }
     int_to_string(mb)
 }
@@ -423,7 +482,7 @@ fn status(a: &Android, j: &str, cp: &str) -> &str {
     details = json.cat(details,"\nAndroid platform: ",or_path(a.jar,"missing"));
     details = json.cat(details,"\nBuild Tools: ",or_path(a.tools,"missing"));
     details = json.cat(details,"\nADB: ",or_path(a.adb,"missing"));
-    details = json.cat(details,"\nKotlin: ",if empty(cp) { "missing or damaged" } else { kotlin_dir() });
+    details = json.cat(details,"\nKotlin: ",if empty(cp) { "missing or damaged" } else if kotlin_incremental() { kotlin_dir() } else { str_concat(kotlin_dir()," (install again for faster rebuilds)") });
     details = json.cat(details,"\nGradle: ",or_path(gradle,"optional"));
     let mut guest = false;
     let mut guest_info = "Virtual device not installed.";
@@ -438,6 +497,10 @@ fn status(a: &Android, j: &str, cp: &str) -> &str {
     }
     let mut result = str_concat("{\"java\":",truth(java));
     result = json.cat(result,",\"kotlin\":",truth(java && !empty(cp)));
+    result = json.cat(result,",\"processors\":",truth(java && !empty(cp) && processors_ready()));
+    result = json.cat(result,",\"processorsPlan\":",json.quote(plan("processors",a,j,cp)));
+    result = json.cat(result,",\"processorsNeedsSDK\":",truth(requires_terms("processors",a)));
+    result = json.cat(result,",\"processorsMB\":",estimate("processors",a,j,cp));
     result = json.cat(result,",\"adb\":",truth(!empty(a.adb)));
     result = json.cat(result,",\"gradle\":",truth(!empty(gradle)));
     result = json.cat(result,",\"guest\":",truth(guest));
@@ -668,7 +731,7 @@ fn install_adb() -> bool {
 fn install_kotlin() -> bool {
     if !managed_parent(kotlin_dir()) { return false; }
     let mut i: i32 = 0;
-    while i < 9 {
+    while i < 16 {
         let pkg = kotlin_jar(i);
         let dest = kotlin_path(i);
         if verified(dest,pkg.digest) {
@@ -679,6 +742,22 @@ fn install_kotlin() -> bool {
         i += 1;
     }
     !empty(kotlin_classpath())
+}
+
+fn install_processors() -> bool {
+    if !managed_parent(data("ksp/2.1.21-2.0.2")) || !managed_parent(kotlin_dir()) { return false; }
+    let mut i: i32 = 0;
+    while i < 4 {
+        let pkg = processor_jar(i);
+        let dest = processor_path(i);
+        if verified(dest,pkg.digest) {
+            report(str_concat("Reusing verified ",pkg.name));
+        } else if !download(&pkg) || !sys.rename(stage("partial"),dest) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 // Gradle needs a single SDK root. Link split existing components into our
@@ -741,7 +820,7 @@ fn provision_guest() -> bool {
 }
 
 fn supported(key: &str) -> bool {
-    str_eq(key,"java") || str_eq(key,"kotlin") || str_eq(key,"adb") ||
+    str_eq(key,"java") || str_eq(key,"kotlin") || str_eq(key,"processors") || str_eq(key,"adb") ||
         str_eq(key,"gradle") || (str_eq(key,"guest") && !mac())
 }
 
@@ -761,6 +840,7 @@ fn install(key: &str, reviewed: bool) -> bool {
     let ready = android();
     if empty(ready.jar) || empty(ready.tools) { report("Android platform or Build Tools are incomplete."); return false; }
     if str_eq(key,"kotlin") { return install_kotlin(); }
+    if str_eq(key,"processors") { return install_kotlin() && install_processors(); }
     if gradle { return !empty(ready.gradle_sdk) && install_gradle(java); }
     true
 }

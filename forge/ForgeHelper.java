@@ -24,13 +24,53 @@ import java.util.List;
 public final class ForgeHelper {
     static final int MAX_REQUEST = 4 << 20;
 
-    interface Op { String run(List<String> args) throws Exception; }
+    public interface Op { String run(List<String> args) throws Exception; }
 
     // Operation name to the class that serves it. A new tool adds its class
     // file and one entry here. Classes load on first use.
     static final java.util.Map<String, String> TOOLS = java.util.Map.of(
         "sign", "ForgeSign", "verify", "ForgeSign", "warm", "ForgeSign",
-        "merge", "ForgeMerge");
+        "merge", "ForgeMerge", "compile", "ForgeCompile");
+
+    // Request arguments are key=value lines. A key may repeat.
+    public static List<String> all(List<String> args, String key) {
+        List<String> found = new ArrayList<>();
+        for (String arg : args) {
+            if (arg.length() > key.length() && arg.charAt(key.length()) == '=' && arg.startsWith(key)) found.add(arg.substring(key.length() + 1));
+        }
+        return found;
+    }
+
+    public static String or(List<String> args, String key, String fallback) {
+        List<String> found = all(args, key);
+        return found.isEmpty() ? fallback : found.get(0);
+    }
+
+    public static String one(List<String> args, String key) {
+        String value = or(args, key, null);
+        if (value == null) throw new IllegalArgumentException("Missing " + key);
+        return value;
+    }
+
+    // A tool that needs its own libraries lives in a subdirectory of the
+    // helper classes and loads with those libraries, apart from other tools.
+    private static final java.util.Map<String, ClassLoader> LOADERS = new java.util.HashMap<>();
+
+    public static Op tool(String name, String folder, List<String> jars) throws Exception {
+        String key = folder + "\n" + String.join(":", jars);
+        ClassLoader loader = LOADERS.get(key);
+        if (loader == null) {
+            Path home = Path.of(ForgeHelper.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (Files.isRegularFile(home)) home = home.getParent();
+            if (!Files.isRegularFile(home.resolve(folder).resolve(name + ".class"))) throw new IllegalStateException(name + " is not available");
+            java.net.URL[] urls = new java.net.URL[jars.size() + 1];
+            urls[0] = home.resolve(folder).toUri().toURL();
+            for (int i = 0; i < jars.size(); i++) urls[i + 1] = Path.of(jars.get(i)).toUri().toURL();
+            loader = new java.net.URLClassLoader(urls, ForgeHelper.class.getClassLoader());
+            LOADERS.put(key, loader);
+        }
+        return (Op) loader.loadClass(name).getDeclaredConstructor().newInstance();
+    }
 
     private static Object fileKey(Path path) {
         try {
@@ -54,6 +94,9 @@ public final class ForgeHelper {
         String op = lines.get(1);
         List<String> args = lines.subList(2, lines.size());
         if (op.equals("ping") || op.equals("quit")) return "";
+        // Compilers run in a helper started for them, which maps the class
+        // archive. A helper started for signing alone makes way for it.
+        if (op.equals("compile") && System.getProperty("forge.code") == null) return null;
         // Each operation lives in its own class so that a missing optional
         // library only disables the operation that needs it.
         String name = TOOLS.get(op);
@@ -100,16 +143,19 @@ public final class ForgeHelper {
             server.configureBlocking(false);
             server.register(selector, SelectionKey.OP_ACCEPT);
             long last = System.nanoTime();
-            boolean rested = false;
+            int rested = 0;
             while (true) {
-                selector.select(1000);
+                selector.select(rested == 0 ? 100 : 1000);
                 selector.selectedKeys().clear();
                 SocketChannel client = server.accept();
                 if (client == null) {
                     long quiet = (System.nanoTime() - last) / 1_000_000;
                     if (quiet >= idle || own == null || !own.equals(fileKey(socket))) break;
-                    // Return build garbage to the OS once per quiet period.
-                    if (!rested && quiet >= 2000) { System.gc(); rested = true; }
+                    // Return build garbage to the OS as soon as the build has
+                    // no next request, so the next build starts from the live
+                    // set. The serial collector shrinks the heap a step further
+                    // with each full collection.
+                    if (rested < 4 && quiet >= (rested == 0 ? 150L : 2000L * rested)) { System.gc(); rested++; }
                     continue;
                 }
                 boolean stale = false;
@@ -123,10 +169,17 @@ public final class ForgeHelper {
                         // helper to leave, so the two never add up in memory.
                         stale = result == null || lines.get(1).equals("quit");
                         reply = result == null ? "stale\n" : "ok\n" + result;
+                        if (result != null && result.startsWith("helper: ")) reply = "error\n" + result;
                     } catch (Throwable e) {
                         Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
                         String message = cause.getMessage();
                         reply = "error\n" + (message == null || message.isEmpty() ? cause.toString() : message);
+                        // A tool reports what is wrong with its input as an
+                        // IllegalStateException. Anything else is a fault of the
+                        // helper, and the builder then runs the command-line tools.
+                        if (!(cause instanceof IllegalStateException) && !(cause instanceof IllegalArgumentException)) reply = "error\nhelper: " + cause;
+                        // Nothing in this JVM can be trusted after it ran out of memory.
+                        for (Throwable t = cause; t != null; t = t.getCause()) if (t instanceof OutOfMemoryError) stale = true;
                     }
                     OutputStream out = Channels.newOutputStream(client);
                     out.write(reply.getBytes(StandardCharsets.UTF_8));
@@ -136,7 +189,7 @@ public final class ForgeHelper {
                 }
                 if (stale) break;
                 last = System.nanoTime();
-                rested = false;
+                rested = 0;
             }
             if (own != null && own.equals(fileKey(socket))) Files.deleteIfExists(socket);
         }
