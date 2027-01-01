@@ -148,11 +148,11 @@ M <access> <name> <descriptor> <generic signature>
 
 Every resolution reads metadata through its pin, and every JAR and AAR that reaches a classpath is verified against its pin again. A changed, unpinned or linked cache entry is a failure, not a silent re-download. To repair a damaged file, close Studio, remove the file, keep its `.sha256` pin and rebuild online. Investigate a persistent pin mismatch before trusting replacement content. The caches assume the same trusted local account as Studio.
 
-Set `BS_DEPS_OFFLINE=1`, or `"offline": true` in a graph request, to prevent network requests. A missing file then fails with its repository path. This setting applies only to this resolver. Gradle has its own networking and cache policy.
+Set `BS_DEPS_OFFLINE=1`, or `"offline": true` in a graph request, to prevent network requests. A missing file then fails with its repository path. This setting applies only to this resolver. Gradle has its own networking and cache policy. A resolve that downloaded anything repeats version selection until one whole round needs no download, so the cache left by a successful online run is complete for a later offline run.
 
 ## Bounds
 
-Memory is bounded by the metadata, not by the artifacts: coordinates are interned once, metadata files are read one at a time into a reused buffer, and JARs and AARs are streamed by curl, `sha256sum` and `unzip` without being loaded. There is no limit on the number of libraries. Now in Android's 259 runtime components resolve with a peak of about 60 MiB cold, and less when warm (see the numbers in `perf/README.md`).
+Memory is bounded by the metadata, not by the artifacts: coordinates are interned once, metadata files are read one at a time into a reused buffer, and JARs and AARs are streamed by curl, `sha256sum` and `unzip` without being loaded. There is no limit on the number of libraries. Now in Android's 259 runtime components resolve with a peak of about 60 MiB cold and 29 MiB warm (see the numbers in `perf/README.md`).
 
 Other limits: metadata files up to 8 MiB, artifacts up to 256 MiB each, build scripts below 64 KiB, 24 parent POMs per library, 48 parallel transfers, four parallel checksum, unzip and signature processes, two D8 processes with serial collection and heaps of at most 512 MiB each, 80 seconds for `resolve` and 20 minutes for `graph`.
 

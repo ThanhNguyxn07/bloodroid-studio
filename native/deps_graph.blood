@@ -20,6 +20,7 @@ pub struct Graph {
     pub sel: Vec<usize>,
     pub before: Vec<usize>,
     pub want: Vec<usize>,
+    pub rm: Vec<usize>,
     pub floor: Vec<usize>,
     pub strict: Vec<usize>,
     pub forced: Vec<usize>,
@@ -54,7 +55,7 @@ pub fn graph(w: &mut deps_data.World, root: usize, compile: bool) -> Graph {
     items.push(deps_data.exclusion(w, 0, 0));
     let all = deps_data.set_of(w, &mut items);
     Graph {
-        sel: column(), before: column(), want: column(), floor: column(), strict: column(), forced: column(),
+        sel: column(), before: column(), want: column(), rm: column(), floor: column(), strict: column(), forced: column(),
         fixed: column(), seen: column(), reach: column(), ctx: column(), queued: column(), queue: column(),
         order: column(), km: column(), kv: column(), ks: column(), kf: column(),
         ranges: deps_pool.map(), projects: w.pk.len(), root: root, compile: compile, waiting: false, passes: 0, all: all,
@@ -175,8 +176,17 @@ fn edge(w: &mut deps_data.World, g: &mut Graph, r: usize, context: usize, enforc
     let group = w.rg[r];
     let name = w.rn[r];
     if group == 0 || name == 0 { return; }
-    let m = deps_data.unit(w, group, name);
-    sized(w, g);
+    // The library of a row never changes. Looking it up again on every
+    // pass would cost memory each time: this runtime frees nothing.
+    let mut m: usize = 0;
+    if r < g.rm.len() && g.rm[r] != 0 {
+        m = g.rm[r] - 1;
+    } else {
+        m = deps_data.unit(w, group, name);
+        while g.rm.len() <= r { g.rm.push(0); }
+        g.rm[r] = m + 1;
+    }
+    if m >= g.sel.len() { sized(w, g); }
     let version = requested(w, g, group, name, w.rv[r]);
     if (flags & 8) != 0 {
         g.km.push(m);

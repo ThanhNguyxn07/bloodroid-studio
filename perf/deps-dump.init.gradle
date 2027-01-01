@@ -1,6 +1,6 @@
 // Gradle init script: dumps declared dependency model + resolved ground truth.
 //
-//   ./gradlew -I dump.init.gradle bsDump -PbsApp=:app -PbsVariant=demoDebug -PbsOut=/abs/dir
+//   ./gradlew -I perf/deps-dump.init.gradle bsDump -PbsApp=:app -PbsVariant=demoDebug -PbsOut=/abs/dir
 //
 // Optional: -PbsArtifacts=false  (skip listing artifact file names; listing them downloads
 //                                 the primary jar/aar of every external component, no transforms)
@@ -359,7 +359,7 @@ def bsKotlinVersion = { projects ->
 if (bsIsMain) gradle.rootProject { root ->
     root.tasks.register('bsDump') { t ->
         t.group = 'help'
-        t.description = 'Dumps declared dependency model and resolved classpaths (see dump.init.gradle)'
+        t.description = 'Dumps declared dependency model and resolved classpaths (see perf/deps-dump.init.gradle)'
         try { t.notCompatibleWithConfigurationCache('reads the project model at execution time') } catch (Throwable ignored) {}
         t.outputs.upToDateWhen { false }
         t.doLast {

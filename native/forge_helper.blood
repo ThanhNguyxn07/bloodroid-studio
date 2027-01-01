@@ -291,13 +291,19 @@ pub fn request(lines: &Vec<&str>, id: &str, timeout_ms: i32) -> Reply {
 
 // Start the launcher without waiting for it. It compiles the helper once per
 // tool set and then becomes the JVM. Concurrent starts leave one helper.
-pub fn start() {
+pub fn start() { begin(false); }
+
+// Compile the helper classes for later builds without starting the JVM.
+pub fn stage() { begin(true); }
+
+fn begin(classes: bool) {
     let path = socket_path();
     if !enabled() || str_len(path) == 0 || running() { return; }
     let program = sys.join(sys.env("BS_BIN"), "builder");
     if str_len(sys.which(program)) == 0 || !sys.is_file(source("ForgeHelper.java")) { return; }
     let mut args = apk.command(program);
     args.push("forge-helper");
+    if classes { args.push("classes"); }
     sys.start(&args, sys.parent(path), sys.join(sys.parent(path), "forge.log"));
 }
 
@@ -316,7 +322,7 @@ fn setting(name: &str, fallback: &str, digits: usize) -> &str {
 
 // Two minutes cover the pause between an edit and the next build. A weak
 // laptop gets the memory back soon after.
-fn idle_ms() -> &str { setting("BS_FORGE_IDLE_MS", "120000", 7) }
+fn idle_ms() -> &str { setting("BS_FORGE_IDLE_MS", "5000", 7) }
 
 // Signing and manifest merging fit in 96 MiB. Later tools may ask for more.
 fn heap() -> &str { json.cat("-Xmx", setting("BS_FORGE_HEAP_MB", "96", 4), "m") }
@@ -356,7 +362,7 @@ pub fn id() -> &str {
 }
 
 // Runs detached as `builder forge-helper`. Returns only on failure.
-pub fn launch() -> &str {
+pub fn launch(classes: bool) -> &str {
     let path = socket_path();
     let root = home();
     let merger = merger();
@@ -393,6 +399,7 @@ pub fn launch() -> &str {
         if !sys.rename(work, dir) { apk.cleanup(work); }
         if !sys.is_file(sys.join(dir, "ForgeHelper.class")) { return "Cannot publish helper classes"; }
     }
+    if classes { return "Helper classes ready"; }
     let mut args = apk.command(java);
     // A small start heap, the light compiler and two malloc arenas keep the
     // idle helper near 50 MiB. Signing takes about 20 ms longer for it.

@@ -75,9 +75,10 @@ not cover, Studio runs Gradle and the log starts with the reason.
    may leave an older APK on disk. Deploy only the latest successful result.
 
 Signing and signature verification run in a small helper JVM that uses the
-same `apksig` library as `apksigner` and produces the same bytes. The first
-signing starts it, and a build that compiles code stops it until signing. It stops after two minutes without work and
-when the Studio window closes. While the helper is starting, or when it is
+same `apksig` library as `apksigner` and produces the same bytes. Signing
+starts it and the build stops it once the APK is signed, so nothing stays
+in memory after a build. A build that compiles code also stops it before
+the compilers run. While the helper is starting, or when it is
 unavailable, the worker runs `apksigner` itself. Set `BS_FORGE_HELPER=0` to
 always use the command-line tools. Without `aapt2`, or with
 `BS_FORGE_AAPT=1`, the resource step uses `aapt`.
