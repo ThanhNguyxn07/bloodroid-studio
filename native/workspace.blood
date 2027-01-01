@@ -191,12 +191,14 @@ fn stamps(root: &str, req: &str) -> &str {
     let mut result = String.new();
     result.push_str("{\"stamps\":{");
     let mut i: usize = 0;
-    while i < 100 {
+    let mut wrote = false;
+    while i < 101 {
         let field = json.at(paths,i);
         if str_len(field) == 0 { break; }
         let path = json.unquote(field);
         if files.valid(path) {
-            if i != 0 { result.push_str(","); }
+            if wrote { result.push_str(","); }
+            wrote = true;
             result.push_str(json.quote(path));
             result.push_str(":");
             result.push_str(json.quote(files.stamp(root,path)));
