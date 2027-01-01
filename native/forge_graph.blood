@@ -1069,11 +1069,16 @@ fn schedule(g: &mut Graph, log: &mut String) -> &str {
     // their work is kept for the next build.
     let mut failure = "";
     let total = g.paths.len();
+    // Waiting nodes are looked at again only after something started or
+    // finished, so a long wait costs no memory.
+    let mut look = true;
     while finished < total {
         let mut moved = false;
+        let looking = look;
+        look = false;
         let mut i: usize = 0;
         while i < total {
-            if g.state[i] == 0 && len(failure) == 0 && ready(&*g, i) {
+            if looking && g.state[i] == 0 && len(failure) == 0 && ready(&*g, i) {
                 let dir = home(&*g, i);
                 let wanted = key(&*g, i);
                 let skip = (g.kinds[i] == 3 && r_files(&*g).len() == 0) || (g.kinds[i] == 4 && g.runtime.len() == 0);
@@ -1132,7 +1137,8 @@ fn schedule(g: &mut Graph, log: &mut String) -> &str {
             i += 1;
         }
         if running == 0 && len(failure) > 0 { return failure; }
-        if !moved {
+        if moved { look = true; }
+        else {
             if running == 0 { return "The module graph has a cycle"; }
             forge_helper.pause(2);
         }
@@ -1289,6 +1295,8 @@ pub fn build(root: &str, output: &str) -> Outcome {
     }
     let compile_error = schedule(&mut g, &mut log);
     if len(compile_error) > 0 { sys.unlock(lock); return Outcome { result: apk.fail(str_concat(log.as_str(), compile_error)), reason: "" }; }
+    // The compilers are done. The helper boots while the APK is put together.
+    forge_helper.start();
     let result = package(&g, output, all, &mut log);
     sys.unlock(lock);
     apk.timing(&mut log, "BloodForge total", start);
