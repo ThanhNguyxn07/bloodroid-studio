@@ -13,7 +13,7 @@ before installing Android SDK components.
 
 Only build projects you trust. A Gradle build can execute project code and
 download dependencies. A direct build with declared Maven dependencies may
-contact Maven Central. After a successful build, Studio can deploy the signed
+contact Google Maven and Maven Central. After a successful build, Studio can deploy the signed
 APK from `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## How Studio chooses a build
@@ -43,6 +43,10 @@ standard debug output path. If Gradle is unavailable, install it in Studio
 or supply a compatible project wrapper. A failed build returns the error
 without trying another build system. Projects with alternate modules,
 flavor-specific tasks or renamed APK outputs require their own Gradle workflow.
+
+Studio reads the Gradle build files of every project without running Gradle
+and shows the result in the status bar. See [Project model](project-model.md).
+The direct build takes the namespace and the Kotlin plugin from that model.
 
 ## Direct compilation and reuse
 

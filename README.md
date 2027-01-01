@@ -70,7 +70,7 @@ For cold starts, we reset the IDE profile or cache and kept OS caches warm. Unpa
 
 ## Project support
 
-- **Direct builds** use the [Blood builder][build] for generated single-module projects with standard scripts. It supports local class JARs and [selected Maven Central dependencies][deps].
+- **Direct builds** use the [Blood builder][build] for generated single-module projects with standard scripts. It supports local class JARs and [Maven dependencies resolved natively from Google Maven and Maven Central][deps].
 - **Gradle** takes precedence when a project has a wrapper. For custom builds without one, install **Gradle compatibility**. Studio runs `:app:assembleDebug` and expects the standard debug APK. Other modules, flavors or renamed outputs may need a separate Gradle workflow.
 
 ## Build and test Studio

@@ -7,6 +7,10 @@ mod apk;
 mod build_cache;
 mod artifact_digest;
 mod forge_dex;
+mod gradle_syntax;
+mod gradle_toml;
+mod gradle_model;
+mod project_model;
 mod mem;
 mod forge_helper;
 mod forge_zip;
@@ -281,6 +285,30 @@ fn supported_sources(src: &str) -> bool {
     true
 }
 
+// The generated app as the project model reads it: a root that builds nothing
+// and one natively read application project. Returns its namespace and
+// "kotlin" or "", or nothing when the model does not describe such a project.
+fn modelled(root: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec.new();
+    let p = project_model.load(root);
+    if p.mods.len() != 2 || p.env.global.len() > 0 || p.mods[0].plugins.len() > 0 { return out; }
+    let app = &p.mods[1];
+    if !str_eq(app.path, ":app") || !str_eq(app.dir, "app") || project_model.reasons(app, &p.env).len() > 0 { return out; }
+    let mut kotlin = false;
+    let mut i: usize = 0;
+    while i < app.plugins.len() {
+        if str_eq(app.plugins[i], "org.jetbrains.kotlin.android") { kotlin = true; }
+        else if !str_eq(app.plugins[i], "com.android.application") { return out; }
+        i += 1;
+    }
+    let namespace = gradle_model.get(&app.keys, &app.vals, "namespace");
+    if !gradle_model.is_android(app) || str_len(namespace) == 0 ||
+       !str_eq(namespace, gradle_model.get(&app.keys, &app.vals, "dc.applicationId")) { return out; }
+    out.push(namespace);
+    out.push(if kotlin { "kotlin" } else { "" });
+    out
+}
+
 fn build(req: &str) -> &str {
     let start = sys.now_ms();
     if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
@@ -291,8 +319,11 @@ fn build(req: &str) -> &str {
     let script = sys.read(sys.join(root, "app/build.gradle"), 131072);
     let settings = sys.read(sys.join(root, "settings.gradle"), 131072);
     let src = sys.join(root, "app/src/main");
-    let kotlin = script.contains("org.jetbrains.kotlin.android");
-    let mut id = apk.between(script, "namespace '", "'");
+    // Plugins and identity come from the project model. A project it cannot
+    // describe keeps the text checks, and both end at the same template test.
+    let model = modelled(root);
+    let kotlin = if model.len() == 2 { str_len(model[1]) > 0 } else { script.contains("org.jetbrains.kotlin.android") };
+    let mut id = if model.len() == 2 { model[0] } else { apk.between(script, "namespace '", "'") };
     let prefix = scaffold.gradle(id, kotlin);
     let simple = str_eq(settings, scaffold.settings()) && script.starts_with(prefix);
     let mut suffix = "";
@@ -319,6 +350,7 @@ fn build(req: &str) -> &str {
     if str_len(work) == 0 { return apk.fail("Cannot stage debug build"); }
     let result = direct(suffix, src, work, id, output, &mut libs, &mut notes);
     apk.cleanup(work);
+    if model.len() == 2 { notes.push_str("Project model read natively.\n"); }
     apk.timing(&mut notes, "BloodForge total", start);
     let log = str_concat(notes.as_str(),json.get(result,"log"));
     if !json.boolval(result, "ok") { return apk.fail(log); }

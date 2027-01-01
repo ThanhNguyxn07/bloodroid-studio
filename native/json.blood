@@ -296,3 +296,20 @@ pub fn request(obj: &str) -> bool {
     }
     true
 }
+
+// Linear walk over a validated array: first, then stop and after per element.
+pub fn first(array: &str) -> usize {
+    let start = space(array, 0);
+    if byte(array, start) != 91 { return 0; }
+    let i = space(array, start + 1);
+    if byte(array, i) == 93 { return 0; }
+    i
+}
+
+pub fn stop(s: &str, start: usize) -> usize { value_end(s, start, 0) }
+
+pub fn after(s: &str, end: usize) -> usize {
+    let i = space(s, end);
+    if end == 0 || byte(s, i) != 44 { return 0; }
+    space(s, i + 1)
+}

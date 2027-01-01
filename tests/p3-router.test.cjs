@@ -19,16 +19,21 @@ test('scoped workers reject stale keys and require explicit consent', t => {
   assert.match(denied('profileSample',{serial:'@studio'}), /not ready/)
 })
 
-test('changing projects forgets build and deployment receipts', t => {
+test('changing projects forgets the build receipt and keeps device-checked deployment records', t => {
   const {env,dir,call,denied} = session(t,true)
-  const receipts = ['artifact.json','deploy.json'].map(file=>path.join(env.BS_SESSION,file))
-  for (const file of receipts) fs.writeFileSync(file, '{}')
+  const receipt = path.join(env.BS_SESSION,'artifact.json')
+  // Deployment records persist in user data. Each one names its project and
+  // is verified on the device before reuse, so a project switch leaves them.
+  const record = path.join(env.BS_DATA,'deploy','phone~org.example.json')
+  fs.mkdirSync(path.dirname(record))
+  for (const file of [receipt,record]) fs.writeFileSync(file, '{}')
   denied('open',{root:'relative'})
-  assert.ok(receipts.every(file=>fs.existsSync(file)))
+  assert.ok(fs.existsSync(receipt))
   const root = path.join(dir,'Other app')
   fs.mkdirSync(root)
   call('open',{root})
-  assert.ok(receipts.every(file=>!fs.existsSync(file)))
+  assert.equal(fs.existsSync(receipt),false)
+  assert.equal(fs.readFileSync(record,'utf8'),'{}')
 })
 
 test('project token and Android navigation key are independent',t=>{
