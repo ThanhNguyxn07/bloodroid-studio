@@ -854,7 +854,7 @@ fn prepare_compiler() {
     let a = android();
     let java = jdk();
     let cp = kotlin_classpath();
-    if empty(java) || empty(cp) || empty(a.jar) || !kotlin_incremental() { return; }
+    if empty(java) || empty(cp) || empty(a.jar) { return; }
     let list = variables(&a,java,cp);
     let mut i: usize = 0;
     while i + 1 < list.len() {

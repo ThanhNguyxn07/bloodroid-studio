@@ -21,7 +21,7 @@ let toastTimer, searchTimer, analysisTimer, generation = 0, lookup = 0, scan = 0
 // A project beyond the listing limit is browsed one folder at a time.
 let folders = new Map(), listed = new Set(), paths = new Set()
 let logs = {}, debugTimer, debugEpoch = 0, debugQueue = Promise.resolve(), debugging
-let applyOnSave, applyQueued
+let applyOnSave, applyQueued, model
 
 function node(tag, text = '', cls = '') {
   const el = document.createElement(tag)
@@ -162,6 +162,71 @@ function indexing(pending) {
   const total = pending.total > pending.files ? ' / '+pending.total.toLocaleString('en-US') : ''
   el.textContent = pending.phase === 'link' ? 'Indexing · linking resources' : 'Indexing · '+files+total+' files'
 }
+// How Studio knows this project's modules: read from the build files, or
+// imported from Gradle once because of the reason shown.
+const buildFile = path => /(^|\/)(settings\.gradle|build\.gradle|gradle\.properties)(\.kts)?$|\.versions\.toml$|(^|\/)(buildSrc|build-logic)\//.test(path)
+function modelDetails() {
+  const lines = [model.summary,'',model.native+' read natively · '+model.imported+' imported via Gradle · '+model.needsImport+' waiting for import','']
+  for (const p of model.projects) {
+    const how = ({native:'Read natively',imported:'Imported once via Gradle because '+p.reason,import:'Needs Gradle import because '+p.reason})[p.status]
+    lines.push((p.path === ':' ? ': (root)' : p.path)+' — '+how)
+  }
+  return lines.join('\n')
+}
+function drawModel() {
+  const el = $('model')
+  el.hidden = !model
+  if (!model) return
+  el.textContent = model.summary
+  el.title = model.summary+'\n'+model.native+' read natively, '+model.imported+' imported via Gradle, '+model.needsImport+' waiting for import'+
+    (model.state === 'needsImport' ? '\nClick to import with Gradle once.' : '\nClick for details.')
+  el.classList.toggle('pending',model.state === 'needsImport')
+}
+async function refreshModel() {
+  const key = project.key
+  const next = await api('model').catch(() => null)
+  if (key !== project.key) return
+  model = next?.ok ? next : null
+  drawModel()
+}
+async function importModel() {
+  if (running || !model) return
+  const key = project.key
+  if (!trusted) return trustBuild('Trust & import',importModel)
+  running = true
+  document.body.classList.add('busy')
+  for (const b of all('[data-action]')) b.disabled = true
+  status('Importing the project model with Gradle… This runs once per build file change.')
+  try {
+    const result = await api('importModel',{trust:true})
+    if (key !== project.key) return
+    if (result.ok) {
+      model = result
+      drawModel()
+      logs.Build = modelDetails()
+      status('Project model imported')
+    } else {
+      logs.Build = result.log
+      status('Project model import failed')
+    }
+    showTool('Build')
+  } catch (error) {
+    if (key !== project.key) return
+    logs.Build = error.message
+    status('Project model import failed')
+    showTool('Build')
+  } finally {
+    running = false
+    document.body.classList.remove('busy')
+    for (const b of all('[data-action]')) b.disabled = false
+  }
+}
+$('model').onclick = () => {
+  if (!model) return
+  if (model.state === 'needsImport') return importModel()
+  logs.Build = modelDetails()
+  showTool('Build')
+}
 async function openFile(path, line, column, length) {
   const id = ++generation
   $('editor').inert = false
@@ -286,7 +351,11 @@ async function saveBatch(key,files) {
   return count
 }
 async function save(files) {
-  if (await saveAll(files)) applySaved()
+  const edited = (files || modified()).some(file => file && dirty(file) && buildFile(file.path))
+  if (await saveAll(files)) {
+    if (edited) refreshModel()
+    applySaved()
+  }
 }
 window.addEventListener('beforeunload',event => {
   if (modified().length) { event.preventDefault(); event.returnValue = true }
@@ -613,6 +682,8 @@ async function loadProject(info) {
   if (!info.root) return setup.welcome()
   refreshDevices()
   trusted = compilerTrusted = debugging = false
+  model = null
+  drawModel()
   setApplyOnSave(false)
   tabs.clear()
   resources.clear()
@@ -636,6 +707,7 @@ async function loadProject(info) {
   if (project.key !== info.key) return
   if (first) await openFile(first)
   status('Ready')
+  refreshModel()
 }
 let screenSession, bootTimer, deviceQuery = 0
 const profiler = createProfiler({api,node,button,warn,getSerial:()=>$('device').value})
@@ -674,7 +746,11 @@ document.addEventListener('visibilitychange',()=>{
 })
 // Files changed by other programs are picked up when the window returns.
 // Unchanged files are verified by their stamps and never read again.
-window.addEventListener('focus',() => { if (project?.root && $('indexing').hidden) reindex().catch(warn) })
+window.addEventListener('focus',() => {
+  if (!project?.root) return
+  if ($('indexing').hidden) reindex().catch(warn)
+  refreshModel()
+})
 async function refreshDevices() {
   const id = ++deviceQuery
   clearTimeout(bootTimer)

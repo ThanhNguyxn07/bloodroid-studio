@@ -7,12 +7,19 @@ mod apk;
 mod build_cache;
 mod artifact_digest;
 mod forge_dex;
+mod gradle_syntax;
+mod gradle_toml;
+mod gradle_model;
+mod project_model;
+mod model_store;
 mod mem;
 mod forge_helper;
 mod forge_zip;
 mod forge_manifest;
 mod forge_res;
 mod forge_pack;
+mod forge_abi;
+mod forge_graph;
 mod forge_code;
 
 fn create_file(path: &str, text: &str) -> bool {
@@ -102,7 +109,9 @@ fn gradle(root: &str, output: &str, reason: &str) -> &str {
     args.push("--console=plain");
     args.push(":app:assembleDebug");
     let result = sys.run_tail(&args, root, "", 600000, 32000);
-    let log = json.cat(result.err, "\n", result.out);
+    // Why the module graph did not build this project comes first.
+    let plain = str_eq(reason, "Custom Android build requires Gradle.") || str_len(reason) > 600;
+    let log = json.cat(if plain { "" } else { str_concat(reason, "\n") }, json.cat(result.err, "\n", result.out), "");
     if result.timed_out { return apk.fail(str_concat("Gradle timed out\n",log)); }
     if result.code != 0 {
         return apk.fail(json.cat("Gradle exited with ",int_to_string(result.code),str_concat("\n",log)));
@@ -294,6 +303,30 @@ fn supported_sources(src: &str) -> bool {
     true
 }
 
+// The generated app as the project model reads it: a root that builds nothing
+// and one natively read application project. Returns its namespace and
+// "kotlin" or "", or nothing when the model does not describe such a project.
+fn modelled(root: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec.new();
+    let p = project_model.load(root);
+    if p.mods.len() != 2 || p.env.global.len() > 0 || p.mods[0].plugins.len() > 0 { return out; }
+    let app = &p.mods[1];
+    if !str_eq(app.path, ":app") || !str_eq(app.dir, "app") || project_model.reasons(app, &p.env).len() > 0 { return out; }
+    let mut kotlin = false;
+    let mut i: usize = 0;
+    while i < app.plugins.len() {
+        if str_eq(app.plugins[i], "org.jetbrains.kotlin.android") { kotlin = true; }
+        else if !str_eq(app.plugins[i], "com.android.application") { return out; }
+        i += 1;
+    }
+    let namespace = gradle_model.get(&app.keys, &app.vals, "namespace");
+    if !gradle_model.is_android(app) || str_len(namespace) == 0 ||
+       !str_eq(namespace, gradle_model.get(&app.keys, &app.vals, "dc.applicationId")) { return out; }
+    out.push(namespace);
+    out.push(if kotlin { "kotlin" } else { "" });
+    out
+}
+
 fn build(req: &str) -> &str {
     let start = sys.now_ms();
     if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
@@ -304,14 +337,26 @@ fn build(req: &str) -> &str {
     let script = sys.read(sys.join(root, "app/build.gradle"), 131072);
     let settings = sys.read(sys.join(root, "settings.gradle"), 131072);
     let src = sys.join(root, "app/src/main");
-    let kotlin = script.contains("org.jetbrains.kotlin.android");
-    let mut id = apk.between(script, "namespace '", "'");
+    // Plugins and identity come from the project model. A project it cannot
+    // describe keeps the text checks, and both end at the same template test.
+    let model = modelled(root);
+    let kotlin = if model.len() == 2 { str_len(model[1]) > 0 } else { script.contains("org.jetbrains.kotlin.android") };
+    let mut id = if model.len() == 2 { model[0] } else { apk.between(script, "namespace '", "'") };
     let prefix = scaffold.gradle(id, kotlin);
     let simple = str_eq(settings, scaffold.settings()) && script.starts_with(prefix);
     let mut suffix = "";
     if simple { suffix = scaffold.trim(sys.slice(script, str_len(prefix) as usize, str_len(script) as usize)); }
     if custom_project(root,src) || (str_len(suffix) > 0 && !suffix.starts_with("dependencies")) ||
        (!simple && (sys.exists(sys.join(root,"settings.gradle")) || sys.exists(sys.join(root,"app/build.gradle")))) {
+        // An app with modules or its own scripts builds as a module graph
+        // when the project model describes all of it.
+        if !str_eq(sys.env("BS_FORGE_GRAPH"), "0") {
+            let graph = forge_graph.build(root, output);
+            if str_len(graph.result) > 0 { return graph.result; }
+            if str_len(graph.reason) > 0 {
+                return gradle(root, output, json.cat("Custom Android build requires Gradle. ", graph.reason, "."));
+            }
+        }
         return gradle(root, output, "Custom Android build requires Gradle.");
     }
     if linked(src, root) { return apk.fail("Refusing symlink in source path"); }
@@ -333,6 +378,7 @@ fn build(req: &str) -> &str {
     let result = direct(suffix, src, work, id, output, &mut libs, &mut notes);
     forge_helper.quit();
     apk.cleanup(work);
+    if model.len() == 2 { notes.push_str("Project model read natively.\n"); }
     apk.timing(&mut notes, "BloodForge total", start);
     let log = str_concat(notes.as_str(),json.get(result,"log"));
     if !json.boolval(result, "ok") { return apk.fail(log); }
@@ -403,9 +449,16 @@ fn main() -> i32 {
         println_str(forge_helper.launch(args_get(2)));
         return 1;
     }
-    // Setup prepares the compiler class archive. There is no request either.
+    if str_eq(args_get(1), "module") { return forge_graph.work(args_get(2)); }
+    // Setup prepares the compiler class archives. There is no request either.
+    // One writer runs after the other, so their memory never adds up: first
+    // the command-line compilers of module builds, then the build helper.
     if str_eq(args_get(1), "forge-archive") {
-        let error = forge_code.archive();
+        let tools = forge_graph.archive();
+        let helper = forge_code.archive();
+        let error = if str_len(tools) == 0 || str_eq(tools, helper) { helper }
+            else if str_len(helper) == 0 { tools }
+            else { json.cat(tools, ". ", helper) };
         println_str(error);
         return if str_len(error) == 0 { 0 } else { 1 };
     }
