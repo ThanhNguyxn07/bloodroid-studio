@@ -688,6 +688,11 @@ fn graph(request: &str) -> &str {
 }
 
 fn main() -> i32 {
+    // Internal: one library's class stream to its signature index.
+    if str_eq(args_get(1),"index") {
+        if deps_sig.single(args_get(2),args_get(3)) { return 0; }
+        return 1;
+    }
     let request = trim(json.read());
     if !json.valid(request) || !request.starts_with("{") {
         println_str(fallback("expected a JSON object"));

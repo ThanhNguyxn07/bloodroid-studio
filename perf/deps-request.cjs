@@ -39,7 +39,12 @@ function request(model, options = {}) {
       if (entry.files) { skipped.push(`${path}: local files in ${entry.configuration}`); return }
       if ((entry.capabilities || []).length) { skipped.push(`${path}: capability ${entry.capabilities}`); return }
       const out = { scope }
-      if (entry.project) out.project = entry.project
+      // Gradle substitutes a library published by an included build with
+      // that build's project. The dump has no group for it: match the name.
+      const included = !entry.project && !entry.version && Object.keys(model.modules).find(other =>
+        model.modules[other].includedBuild && other.endsWith(':' + entry.name) && entry.group.endsWith('.' + entry.name))
+      if (included) out.project = included
+      else if (entry.project) out.project = entry.project
       else { out.group = entry.group; out.name = entry.name; out.version = entry.version || '' }
       if (entry.strictly) out.strictly = entry.strictly
       if (entry.platform) out.platform = entry.platform === 'enforced' ? 'enforced' : true

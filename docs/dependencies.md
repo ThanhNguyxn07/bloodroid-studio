@@ -40,8 +40,9 @@ dependencies {
 - **Version catalogs.** `[versions]`, `[libraries]` and `[bundles]` of a TOML catalog, including `version.ref` and rich versions.
 - **Android libraries.** Each AAR is unpacked once into a directory named by the SHA-256 of the archive. `classes.jar` and `libs/*.jar` go on the classpaths. `AndroidManifest.xml`, `res/`, `R.txt`, `proguard.txt`, `jni/` and `assets/` are reported by path for the later resource, manifest and packaging steps.
 - **Pre-dexing.** With `predex`, D8 runs once per library JAR and the result is cached by content.
+- **Signature index.** With `signatures`, each library JAR gets one text index of its public classes, members, generic signatures and Kotlin metadata, built once per JAR and shared by every project. The editor's type-aware completion reads it instead of opening JARs.
 
-Not supported: custom or authenticated repositories, snapshots, classifiers and artifact types other than JAR and AAR, capability conflicts, dependency substitution and resolution rules written as code, and composite builds. A request that needs one of these fails with a reason, and nothing is half-resolved.
+Not supported: custom or authenticated repositories, snapshots, classifiers and artifact types other than JAR and AAR, capability conflicts, and dependency substitution and resolution rules written as code. A request that needs one of these fails with a reason, and nothing is half-resolved. A library that an included build provides is given in the request as a project dependency.
 
 ## The graph request
 
@@ -88,6 +89,7 @@ The request describes the project instead of the resolver reading build scripts.
 | `metadataOnly` | Resolve the graph and stop before downloading JARs and AARs |
 | `unpack` | Unpack AARs (default true) |
 | `predex`, `minSdk` | Dex each library once for this minimum API level (default off, 24) |
+| `signatures` | Write the signature index of each library JAR (default off) |
 | `configuration` or `scope` | A Gradle configuration name, or directly `implementation`, `api`, `compileOnly`, `compileOnlyApi`, `runtimeOnly` |
 | `module`, `project`, `catalog` | The dependency: `group:name[:version]`, a project path, or a catalog alias or bundle |
 | `platform` | `true` for `platform()`, `"enforced"` for `enforcedPlatform()` |
@@ -109,8 +111,9 @@ The request describes the project instead of the resolver reading build scripts.
   "runtime": ["…/classes.jar", "…/okhttp-4.12.0.jar"],
   "compile": ["…/classes.jar"],
   "dex": [{ "jar": "…/classes.jar", "dex": "…/predex-v1/<key>/<name>.zip" }],
+  "signatures": [{ "jar": "…/classes.jar", "index": "…/sig-v1/<sha256>-0.sig" }],
   "stats": { "components": 259, "downloaded": 0, "cached": 801, "passes": 19,
-             "resolveMs": 180, "artifactMs": 95, "unpackMs": 4, "dexMs": 0, "ms": 290, "peakRssMiB": 29 },
+             "resolveMs": 180, "artifactMs": 95, "unpackMs": 4, "dexMs": 0, "signatureMs": 0, "ms": 290, "peakRssMiB": 29 },
   "log": "…"
 }
 ```
@@ -129,6 +132,20 @@ Each downloaded file is checked against the repository's SHA-256 sidecar, or the
 | `aar-v1/<sha256 of the AAR>/` | One unpacked Android library. Extraction happens in a temporary directory that is renamed into place, and an archive containing a link is refused |
 | `predex-v1/<D8>-<platform>-min<N>[-cp<classpath>]/` | One dex archive per library JAR, named by the JAR's SHA-256. Below API 24, desugaring depends on the other libraries, so the key then includes the classpath |
 
+| `sig-v1/<sha256 of the JAR>[-<n>].sig` | The signature index of one library JAR. `-<n>` numbers the JARs inside an AAR |
+
+A signature index is a tab-separated text file. Strings escape tab, newline, carriage return and backslash, and other control bytes as `\xHH`.
+
+```
+bloodroid-signatures 1
+C <access> <class> <superclass> <interfaces,> <generic signature>
+K <field> <values…>
+F <access> <name> <descriptor> <generic signature>
+M <access> <name> <descriptor> <generic signature>
+```
+
+`C` starts a public class. `K` lines carry its `kotlin.Metadata` fields (`k`, `mv`, `d1`, `d2`, `xi`, `xs`, `pn`) unchanged, so a reader can decode Kotlin declarations, nullability and extension receivers. `F` and `M` list public and protected fields and methods. Compiler-generated members and `META-INF` classes are left out. Each library is indexed by a short-lived helper process that streams its classes through a sliding window, four libraries at a time, so memory grows with neither the size nor the number of libraries. A JAR that cannot be read gets no index, and the resolution still succeeds.
+
 Every resolution reads metadata through its pin, and every JAR and AAR that reaches a classpath is verified against its pin again. A changed, unpinned or linked cache entry is a failure, not a silent re-download. To repair a damaged file, close Studio, remove the file, keep its `.sha256` pin and rebuild online. Investigate a persistent pin mismatch before trusting replacement content. The caches assume the same trusted local account as Studio.
 
 Set `BS_DEPS_OFFLINE=1`, or `"offline": true` in a graph request, to prevent network requests. A missing file then fails with its repository path. This setting applies only to this resolver. Gradle has its own networking and cache policy.
@@ -137,7 +154,7 @@ Set `BS_DEPS_OFFLINE=1`, or `"offline": true` in a graph request, to prevent net
 
 Memory is bounded by the metadata, not by the artifacts: coordinates are interned once, metadata files are read one at a time into a reused buffer, and JARs and AARs are streamed by curl, `sha256sum` and `unzip` without being loaded. There is no limit on the number of libraries. Now in Android's 259 runtime components resolve with a peak of about 60 MiB cold, and less when warm (see the numbers in `perf/README.md`).
 
-Other limits: metadata files up to 8 MiB, artifacts up to 256 MiB each, build scripts below 64 KiB, 24 parent POMs per library, 48 parallel transfers, four parallel checksum, unzip and D8 processes, D8 heaps of 512 MiB each, 80 seconds for `resolve` and 20 minutes for `graph`.
+Other limits: metadata files up to 8 MiB, artifacts up to 256 MiB each, build scripts below 64 KiB, 24 parent POMs per library, 48 parallel transfers, four parallel checksum, unzip, D8 and signature processes, D8 heaps of 512 MiB each, 80 seconds for `resolve` and 20 minutes for `graph`.
 
 ## Local JARs
 
