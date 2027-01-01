@@ -11,7 +11,7 @@ function request(model, options = {}) {
     const names = Object.keys(module.hierarchy || {})
     const wanted = [variant.name + suffix, variant.buildType + suffix,
       'android' + cap(variant.buildType) + suffix, suffix.charAt(0).toLowerCase() + suffix.slice(1),
-      'jvm' + suffix, 'android' + suffix]
+      'android' + suffix, 'jvm' + suffix]
     for (const name of wanted) if (names.includes(name)) return name
     return names.find(name => name.endsWith(cap(variant.buildType) + suffix)) || ''
   }
