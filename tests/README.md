@@ -15,7 +15,9 @@ Build the Blood workers from the repository root first. Run `npm test` for the N
 | Gradle build files read without Gradle, import reasons, model cache and the one-time Gradle import | `project-model.test.cjs` |
 | Dependency graphs: versions, platforms, exclusions, module metadata, catalogs, Android libraries, pre-dexing | `deps-graph.test.cjs`, `../native/deps_tests.blood` |
 | Module builds: fallback reasons, parallel nodes, ABI-based skipping, per-module DEX, memory bound | `forge-graph.test.cjs` |
-| Device selection, screen input, PID filtering, AVDs, debugger breakpoints and cleanup | `native-device.test.cjs`, `native-deploy.test.cjs` |
+| Device selection, screen input, PID filtering, AVDs and cleanup | `native-device.test.cjs`, `native-deploy.test.cjs` |
+| Debugger: JDWP client on a live JVM, breakpoints, conditions, exceptions, stepping, variables, evaluation | `native-debugger.test.cjs` (set `BS_TEST_ANDROID_JAR` and `BS_TEST_R8` to include compiled expressions) |
+| Debug panel: gutter breakpoints, waiting instead of polling, lazy trees | `p3-debug.test.cjs` |
 | Deployment records across restarts, device verification, single regular install, failed installs and launches | `p23-deploy.test.cjs` |
 | Live Logcat: parsing, filter syntax, PID tracking, fixed memory, idle CPU, pause, device loss, virtualized panel | `logcat-worker.test.cjs`, `logcat-bridge.test.cjs`, `logcat-panel.test.cjs`, `logcat-desktop.cjs` |
 | Packaged launch, preload isolation, actual editor to disk, import and build | `acceptance.cjs`, `electron-smoke.cjs`, `installer.test.cjs` |

@@ -181,6 +181,8 @@ pub fn compile(work: &str, sources: &Vec<&str>, kt: &Vec<&str>, libs: &mut Vec<&
     let mut javac = command("javac");
     javac.push("-J-XX:TieredStopAtLevel=1");
     javac.push("-encoding"); javac.push("UTF-8"); javac.push("-proc:none");
+    // Debug APKs keep local variable names for the debugger.
+    javac.push("-g");
     javac.push("-source"); javac.push("8"); javac.push("-target"); javac.push("8");
     javac.push("-bootclasspath"); javac.push(platform());
     javac.push("-classpath"); javac.push(classpath);

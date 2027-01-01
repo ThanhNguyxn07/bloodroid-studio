@@ -46,9 +46,9 @@ To use an existing virtual device, choose its name in Devices. Studio verifies t
 - **Run** builds the app, [checks the installed APK](deploy.md), installs when needed and starts the launcher with `am start -W`. If launch fails, the APK stays installed.
 - **Stop** force-stops the selected package for the current Android user.
 - **Logcat** streams the device log into a virtualized, filterable list. See [Logcat](logcat.md).
-- **Debug** deploys and launches a debuggable build, checks its PID in `adb jdwp`, then attaches the JDK debugger. Watch the Debug console for connection status and any JDK errors. Choose **Breakpoint here** in a Java source file, then trigger that code in the app. Use **threads**, **where**, **locals**, **step**, **next**, and **cont** to inspect and continue execution. Choose **exit** to detach.
+- **Debug** deploys and launches a debuggable build with the [debugger](debugger.md) in place. Set breakpoints beside line numbers in Kotlin or Java files, then step, inspect variables and evaluate expressions in the Debug panel. **Attach to running app** joins an app without restarting it.
 
-The debugger reuses an existing matching TCP forward when possible. Otherwise it requests an unused port with `forward --no-rebind tcp:0 jdwp:PID`. A Blood monitor owns JDB and its input pipe. When the debugger exits, the monitor checks that the original serial, port and JDWP target still match before removing a forward it created. Existing forwards stay in place. The console returns the latest 64 KiB of output.
+The debugger is a native JDWP client. It needs no JDK. It reuses an existing matching TCP forward when possible. Otherwise it requests an unused port with `forward --no-rebind tcp:0 jdwp:PID` and removes only a forward it created, and only while the serial, port and process still match.
 
 Device discovery normally allows five seconds per SDK command. Installation allows 120 seconds and launch allows 30 seconds. The Linux guest has longer limits of 480 and 90 seconds respectively. A timeout ends the local command. Check the device before retrying because Android may still finish the operation.
 
@@ -59,11 +59,10 @@ For live video the router hands off to `build/device mirror SERIAL`, which emits
 | Operation | Request and response |
 |---|---|
 | `devices` | Returns `devices` with serial, state and model, plus `avds`, `adbPath`, optional `adbError`, and `errors`. The router adds guest state. |
-| `execute` | Takes `action` and `serial` for run, apply, stop, logcat and debug. The worker reads APK metadata from the router's `artifact.json`. Emulator startup takes `action` equal to `emulator` and an `avd` name. Results include `ok` and `log`. |
+| `execute` | Takes `action` and `serial` for run, apply, stop, logcat, debug and attach. The worker reads APK metadata from the router's `artifact.json`. Emulator startup takes `action` equal to `emulator` and an `avd` name. Results include `ok` and `log`. |
 | `screen` | Takes a serial and `capture`, `tap` with integer x and y, `swipe` with endpoints and duration, `key` with an allowed `keyCode`, `back`, `home` or `wakeup` as the action. Capture returns a base64 PNG in `image`. |
 | `wireless` | Requires explicit trust. `pair`, `connect` and `disconnect` take one private IPv4 endpoint, and `pair` also takes a six-digit code. `qr` takes a one-time `service` name and `secret` and returns the QR code as `rows` of 0 and 1. `scan` takes the same two values, pairs only with a phone advertising that name, and returns its `serial` or the reason `waiting`. |
-| `debug` | Takes a `command` string. Use the empty string to poll for `active` and `log`. Only the debugger controls above, suspend, resume and `stop at CLASS:LINE` are allowed. |
-| `close` | Ends the workspace debugger during project changes and shutdown. |
+| `debug` | Served by the `debugger` worker. See [Debugger](debugger.md) for its commands. |
 
 The Linux guest uses the private socket in `BS_DATA/guest` and the serial `127.0.0.1:15555` internally. Requests for `@studio` fail if that socket is missing.
 
@@ -75,4 +74,4 @@ After building the native workers, run the device fixtures from the repository r
 node --test tests/native-device.test.cjs
 ```
 
-The tests use temporary files and local ADB and emulator fixtures. With a JDK installed, they also attach JDB to a short-lived Java process on loopback and check a breakpoint, local variables, stepping and exit. The suite needs no physical phone or SDK download.
+The tests use temporary files and local ADB and emulator fixtures. With a JDK installed, `native-debugger.test.cjs` attaches the debugger to a short-lived Java process on loopback and checks breakpoints, conditions, exceptions, variables, stepping, evaluation and exit. The suite needs no physical phone or SDK download.

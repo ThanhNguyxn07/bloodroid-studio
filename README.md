@@ -64,7 +64,7 @@ For cold starts, we reset the IDE profile or cache and kept OS caches warm. Unpa
 2. Open **Manage tools** or **Studio setup**. Select **Java & XML** or **Kotlin & XML** and review missing tools and SDK terms. ADB connects to devices. Building also requires a [JDK and Android SDK][setup].
 3. Edit `app/src/main/res/layout/activity_main.xml`. The [preview][preview] approximates Android rendering. Check the result on a device.
 4. Select **Build**. Only trust projects you have reviewed. Build scripts can run commands with your permissions. Find the signed debug APK in `app/build/outputs/apk/debug/`.
-5. Enable USB debugging and authorize a trusted computer, or start a virtual device. Select the target and choose **Run**. Use **Logcat** for logs or **Debug** for Java breakpoints.
+5. Enable USB debugging and authorize a trusted computer, or start a virtual device. Select the target and choose **Run**. Use **Logcat** for logs or **Debug** for Kotlin and Java breakpoints, stepping, variables and expressions.
 
 [Editor shortcuts][editor] · [USB setup][usb] · [Devices and debugging][devices]
 

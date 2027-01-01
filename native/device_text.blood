@@ -93,20 +93,6 @@ pub fn component(package: &str, activity: &str) -> &str {
     str_concat(prefix, name)
 }
 
-pub fn command(s: &str) -> bool {
-    if s == "threads" || s == "where" || s == "locals" || s == "step" || s == "next" ||
-       s == "suspend" || s == "resume" || s == "cont" { return true; }
-    if !s.starts_with("stop at ") || str_len(s) as usize > 1024 { return false; }
-    let b = s.as_bytes();
-    let mut i: usize = 8;
-    while i < b.len() {
-        if b[i] == 58 { return i > 8 && number(sys.slice(s, i + 1, b.len()), 2147483647, false); }
-        if !word(b[i]) && b[i] != 36 && b[i] != 46 { return false; }
-        i += 1;
-    }
-    false
-}
-
 // The screenshot travels as one binary stdout stream. Never write it to disk.
 pub fn png(data: &str) -> bool {
     let b = data.as_bytes();

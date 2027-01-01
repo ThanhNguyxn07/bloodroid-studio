@@ -5,6 +5,7 @@ native/builder
 native/deps
 native/tools
 native/device
+native/debugger
 native/profiler
 native/guest
 guest/image

@@ -10,7 +10,7 @@ const assets = [
   'web/preview.js', 'web/editor.js', 'web/icons.js', 'web/mark.svg',
   'electron/mirror.cjs', 'web/mirror.js', 'web/mirror.css',
   'electron/logcat.cjs', 'web/logcat.js', 'web/logcat.css',
-  'web/profiler.js', 'web/profiler.css', 'web/wireless.js', 'web/wireless.css',
+  'web/profiler.js', 'web/profiler.css', 'web/debugger.js', 'web/debugger.css', 'web/wireless.js', 'web/wireless.css',
   'electron/terminal.cjs', 'web/intelligence.js', 'web/terminal.js', 'web/terminal.css', 'web/vcs.js', 'web/vcs.css',
   // Sources of the build helper JVM. The builder compiles them with the user's JDK on first use.
   'forge/ForgeHelper.java', 'forge/ForgeSign.java', 'forge/ForgeMerge.java',

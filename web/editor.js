@@ -34,10 +34,19 @@ const style = `
 .bs-editor .bs-gutter { position:absolute; top:0; left:0; width:var(--gutter); height:100%;
     background:#1e1f22; user-select:none; color:#777d87; text-align:right;
     box-sizing:border-box; border-right:1px solid #303238; overflow:hidden; }
-.bs-editor .bs-num { height:${ROW}px; padding-right:12px; cursor:pointer; }
+.bs-editor .bs-num { height:${ROW}px; padding-right:12px; cursor:pointer; background-repeat:no-repeat; }
+.bs-editor .bs-breakable .bs-num:not(.bs-bp):hover { background-image:radial-gradient(circle at 11px 50%,rgba(229,83,75,.3) 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp { background-image:radial-gradient(circle at 11px 50%,#e5534b 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-cond { background-image:radial-gradient(circle at 11px 50%,#fff 2px,#e5534b 2.5px 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-off { background-image:radial-gradient(circle at 11px 50%,transparent 3.5px,#e5534b 4px 5.5px,transparent 6px); }
+.bs-editor .bs-num.bs-bp-pending { background-image:radial-gradient(circle at 11px 50%,transparent 3.5px,#9aa1ad 4px 5.5px,transparent 6px); }
+.bs-editor .bs-exec { background-color:#3d3a1f; }
+.bs-editor .bs-exec.bs-exec-frame { background-color:#23362b; }
+.bs-editor .bs-num.bs-exec { color:#f2d675; }
+.bs-editor .bs-num.bs-exec.bs-exec-frame { color:#77e3b5; }
 .bs-editor .bs-current.bs-num { color:#dadce0; }
 .bs-editor .bs-issue { color:#ff757f; }
-.bs-editor .bs-issue::before { content:'●'; float:left; padding-left:8px; font-size:10px; }
+.bs-editor .bs-issue::before { content:'●'; float:left; padding-left:21px; font-size:10px; }
 .bs-editor .bs-error { text-decoration:underline wavy #f36a75; text-underline-offset:3px; }
 .bs-editor .bs-warning { text-decoration-color:#dda94c; }
 .bs-editor .bs-num.bs-warning { color:#efbf68; }
@@ -95,7 +104,7 @@ function upperBound(array, offset, key) {
     return lo
 }
 
-export function createEditor(container, {onChange, onSave, onCursor} = {}) {
+export function createEditor(container, {onChange, onSave, onCursor, onBreakpoint, onLines} = {}) {
     container.replaceChildren()
     const root = node(container, 'div', 'bs-editor')
     node(root, 'style', '', style)
@@ -133,6 +142,8 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
     let completionTimer, request = 0, suggestions = [], choice, prefixStart
     let first, limit, base, end, anchor, head, current = -1
     let appliedStart, appliedEnd, appliedDirection, filename, navigationFrame
+    // Line number -> 'on' | 'cond' | 'off' | 'pending'. Owned by the debugger.
+    let marks = new Map(), execution = 0, executionTop = true
     // A tab owns history for exactly one buffer. The view remains a small,
     // serializable cursor/scroll record and releasing it releases the history.
     const histories = new WeakMap()
@@ -156,7 +167,7 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
         starts = [0]
         for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
         sheet.style.height = starts.length * ROW + PAD * 2 + 'px'
-        root.style.setProperty('--gutter', `calc(${Math.max(2, String(starts.length).length)}ch + 34px)`)
+        root.style.setProperty('--gutter', `calc(${Math.max(2, String(starts.length).length)}ch + 46px)`)
     }
 
     function highlight() {
@@ -168,6 +179,7 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
             const line = node(mirror, 'div', 'bs-row')
             const stop = lineEnd(row)
             const errors = issues.get(row)
+            decorate(number, line, row + 1)
             if (errors) {
                 number.classList.add('bs-issue')
                 number.classList.toggle('bs-warning',errors.every(d => d.severity === 'warning'))
@@ -202,6 +214,25 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
         }
         current = -1
         markLine()
+    }
+
+    // Rows are left untouched while nothing is marked.
+    let decorated = false
+    function decorate(number, line, at) {
+        const mark = marks.get(at)
+        if (!decorated && !mark && at !== execution) return
+        number.classList.toggle('bs-bp', !!mark)
+        for (const kind of ['cond', 'off', 'pending']) number.classList.toggle('bs-bp-' + kind, mark === kind)
+        for (const el of [number, line]) {
+            el.classList.toggle('bs-exec', at === execution)
+            el.classList.toggle('bs-exec-frame', at === execution && !executionTop)
+        }
+    }
+    function decorateAll() {
+        const live = marks.size > 0 || execution > 0
+        if (live) decorated = true
+        for (let i = 0; i < nums.children.length; i++) decorate(nums.children[i], mirror.children[i], first + i + 1)
+        decorated = live
     }
 
     function markLine() {
@@ -353,11 +384,21 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
         const index = Array.prototype.indexOf.call(nums.children, event.target)
         if (index < 0) return
         const row = first + index
+        if (onBreakpoint && gutter.classList.contains('bs-breakable') && event.offsetX < 21) {
+            return onBreakpoint(row + 1, false, event.target.getBoundingClientRect())
+        }
         focus()
         if (assistant && issues.has(row)) {
             select(issues.get(row)[0].offset)
             assistant.action('fix')
         } else select(starts[row], starts[row + 1] ?? text.length)
+    })
+
+    nums.addEventListener('contextmenu', event => {
+        const index = Array.prototype.indexOf.call(nums.children, event.target)
+        if (index < 0 || !onBreakpoint || !gutter.classList.contains('bs-breakable')) return
+        event.preventDefault()
+        onBreakpoint(first + index + 1, true, event.target.getBoundingClientRect())
     })
 
     function readSelection(extend = extending) {
@@ -377,6 +418,13 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
 
     // Record only the replaced range. Native undo cannot span textarea windows.
     function apply(from, to, value, a, b) {
+        if (onLines && marks.size) {
+            let removed = 0, added = 0
+            for (let i = text.indexOf('\n', from); i !== -1 && i < to; i = text.indexOf('\n', i + 1)) removed++
+            for (let i = value.indexOf('\n'); i !== -1; i = value.indexOf('\n', i + 1)) added++
+            // A line that moves whole keeps its breakpoint.
+            if (removed !== added) onLines(rowOf(from) + (from === starts[rowOf(from)] && !removed ? 0 : 1), removed, added)
+        }
         text = text.slice(0, from) + value + text.slice(to)
         documentState.text = text
         anchor = a
@@ -807,6 +855,17 @@ export function createEditor(container, {onChange, onSave, onCursor} = {}) {
         setText, getText:() => text, setAnalysis, focus, getViewState, stage,
         context, complete, dismiss, setDiagnostics,
         setAssistant(value) { assistant = value },
+        // The debugger owns breakpoints. The gutter only draws the open file's.
+        setBreakpoints(value, breakable) {
+            marks = value || new Map()
+            gutter.classList.toggle('bs-breakable', !!breakable)
+            decorateAll()
+        },
+        setExecution(line, top = true) {
+            execution = line || 0
+            executionTop = top
+            decorateAll()
+        },
         replaceText(value, caret) { replace(0,text.length,value,caret) },
         goTo(line, column = 1, endColumn = column) {
             dismiss()

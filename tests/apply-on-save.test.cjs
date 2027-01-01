@@ -35,7 +35,10 @@ async function launch(page, devices = [{serial:'phone',model:'Phone',state:'devi
           if (holdCheck) await new Promise((_, reject) => { cancelCheck = reject })
           return {path:args.path,revision:args.revision,diagnostics:[]}
         case 'devices': return {devices:window.devices,avds:[],errors:[],virtual:{state:'stopped'}}
-        case 'debug': return {active:debugActive,log:'jdb'}
+        case 'debug':
+          // The panel parks one request until the session changes.
+          if (args.command === 'wait') while (debugActive) await new Promise(done => setTimeout(done, 20))
+          return {active:debugActive,seq:1,status:debugActive?'running':'ended',log:'',breakpoints:[]}
         case 'save':
           if (window.saveError) throw Error(saveError)
           if (holdSave) await new Promise(resolve => { window.releaseSave = resolve })
