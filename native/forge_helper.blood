@@ -420,11 +420,9 @@ pub fn launch(classes: bool) -> &str {
     args.push("-Djava.awt.headless=true");
     let jar = sys.join(dir, "helper.jar");
     if sys.is_file(jar) {
-        // Written on the first exit, mapped on every later start. Older
-        // JVMs ignore the option.
-        args.push("-XX:+IgnoreUnrecognizedVMOptions");
-        args.push("-XX:+AutoCreateSharedArchive");
-        args.push(str_concat("-XX:SharedArchiveFile=", sys.join(dir, "classes.jsa")));
+        // Written on the first exit, mapped on every later start.
+        let archive = sys.join(dir, "classes.jsa");
+        args.push(str_concat(if sys.is_file(archive) { "-XX:SharedArchiveFile=" } else { "-XX:ArchiveClassesAtExit=" }, archive));
         args.push("-Xlog:disable"); args.push("-Xlog:all=error:stderr");
     }
     args.push("-cp"); args.push(classpath(if sys.is_file(jar) { jar } else { dir }, &libs));
