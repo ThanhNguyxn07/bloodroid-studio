@@ -1097,6 +1097,8 @@ fn schedule(g: &mut Graph, log: &mut String) -> &str {
                     let mut args = apk.command(sys.join(sys.env("BS_BIN"), "builder"));
                     args.push("module");
                     args.push(dir);
+                    // The helper leaves before the first compiler, as in the single app build.
+                    if compiled == 0 && running == 0 { forge_pack.rest(); }
                     let pid = sys.child(&args, dir, sys.join(dir, "log"));
                     if pid <= 0 { failure = "Cannot start a module worker"; break; }
                     g.pids[i] = pid;
