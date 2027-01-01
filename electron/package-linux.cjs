@@ -3,7 +3,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { name } = require('../package.json')
 
-const { stageApp, bloodNotices } = require('./package-app.cjs')
+const { stageApp, bloodNotices, projectNotices } = require('./package-app.cjs')
 
 function stage(root, runtime, output, blood = process.env.BLOOD_ROOT || path.join(root, '.tools/blood')) {
   fs.rmSync(output, { recursive: true, force: true })
@@ -18,6 +18,7 @@ function stage(root, runtime, output, blood = process.env.BLOOD_ROOT || path.joi
   fs.renameSync(path.join(output, 'electron'), path.join(output, name))
   stageApp(root, path.join(output, 'resources/app'), path.join(root, 'build'))
   bloodNotices(blood, path.join(output, 'resources/Notices'))
+  projectNotices(root, path.join(output, 'resources/Notices'))
 }
 
 if (require.main === module) {

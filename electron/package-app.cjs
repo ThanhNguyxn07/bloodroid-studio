@@ -50,4 +50,17 @@ function bloodNotices(blood, dir) {
   }
 }
 
-module.exports = { stageApp, bloodNotices }
+// Our license and the notices for everything a package contains.
+const projectFiles = { 'LICENSE': 'Bloodroid-Studio-LICENSE', 'NOTICE': 'Bloodroid-Studio-NOTICE', 'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md' }
+
+function projectNotices(root, dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  for (const [file, name] of Object.entries(projectFiles)) {
+    const source = path.join(root, file)
+    if (!fs.lstatSync(source).isFile()) throw new Error('Expected a regular file: ' + source)
+    fs.copyFileSync(source, path.join(dir, name))
+    fs.chmodSync(path.join(dir, name), 0o644)
+  }
+}
+
+module.exports = { stageApp, bloodNotices, projectNotices, projectFiles }

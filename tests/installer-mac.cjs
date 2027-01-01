@@ -109,5 +109,11 @@ for (const file of fs.readdirSync(bin)) {
   assert.equal(data.readUInt32LE(0), 0xfeedfacf, file)
   assert.ok(fs.statSync(path.join(bin, file)).mode & 0o111)
 }
+const notices = path.join(app, 'Contents/Resources/Notices')
+assert.deepEqual(fs.readdirSync(notices).sort(), ['Blood-APACHE', 'Blood-MIT', 'Bloodroid-Studio-LICENSE',
+  'Bloodroid-Studio-NOTICE', 'Electron-LICENSE', 'LICENSES.chromium.html', 'THIRD_PARTY_NOTICES.md'])
+for (const [file, name] of Object.entries(require('../electron/package-app.cjs').projectFiles)) {
+  assert.ok(fs.readFileSync(path.join(notices, name)).equals(fs.readFileSync(path.join(__dirname, '..', file))), name)
+}
 assert.ok(signed > 8 && sealed > 0)
 console.log(arch, { signed, pages, sealed })

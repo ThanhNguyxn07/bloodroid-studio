@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { stageApp, bloodNotices } = require('../../electron/package-app.cjs')
+const { stageApp, bloodNotices, projectNotices } = require('../../electron/package-app.cjs')
 const { productName, version, devDependencies } = require('../../package.json')
 const root = path.resolve(__dirname, '../..')
 const hashes = {
@@ -71,6 +71,7 @@ function bundle(arch, archive, blood, work, out) {
 
   const notices = path.join(resources, 'Notices')
   bloodNotices(blood, notices)
+  projectNotices(root, notices)
   fs.copyFileSync(path.join(dir, 'LICENSE'), path.join(notices, 'Electron-LICENSE'))
   fs.copyFileSync(path.join(dir, 'LICENSES.chromium.html'), path.join(notices, 'LICENSES.chromium.html'))
   stageApp(root, path.join(resources, 'app'), path.join(work, arch), 'darwin')
