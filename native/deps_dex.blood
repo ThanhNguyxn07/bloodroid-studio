@@ -85,7 +85,9 @@ pub fn run(w: &mut deps_data.World, d: &mut Dex, min_sdk: usize) -> bool {
     }
     let store = sys.join(root, mem.keep(config.p, config.len));
     if sys.is_link(store) || !sys.mkdirs(store) { deps_data.fail(w, "unsafe or unavailable dex cache", ""); return false; }
-    let mut jobs = deps_proc.jobs(4, w.deadline);
+    // Two capped JVMs at a time: a weak laptop has neither the cores nor
+    // the memory for more, and each library is only ever dexed once.
+    let mut jobs = deps_proc.jobs(2, w.deadline);
     let mut staged: Vec<&str> = Vec.new();
     let mut owners: Vec<usize> = Vec.new();
     let mut i: usize = 0;
@@ -99,6 +101,9 @@ pub fn run(w: &mut deps_data.World, d: &mut Dex, min_sdk: usize) -> bool {
             args.push(java);
             args.push("-XX:TieredStopAtLevel=1");
             args.push("-Xmx512m");
+            args.push("-XX:+UseSerialGC");
+            args.push("-Xss1m");
+            args.push("-XX:CICompilerCount=1");
             args.push("-cp");
             args.push(d8);
             args.push("com.android.tools.r8.D8");

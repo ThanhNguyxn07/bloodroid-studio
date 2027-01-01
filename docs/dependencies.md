@@ -154,7 +154,7 @@ Set `BS_DEPS_OFFLINE=1`, or `"offline": true` in a graph request, to prevent net
 
 Memory is bounded by the metadata, not by the artifacts: coordinates are interned once, metadata files are read one at a time into a reused buffer, and JARs and AARs are streamed by curl, `sha256sum` and `unzip` without being loaded. There is no limit on the number of libraries. Now in Android's 259 runtime components resolve with a peak of about 60 MiB cold, and less when warm (see the numbers in `perf/README.md`).
 
-Other limits: metadata files up to 8 MiB, artifacts up to 256 MiB each, build scripts below 64 KiB, 24 parent POMs per library, 48 parallel transfers, four parallel checksum, unzip, D8 and signature processes, D8 heaps of 512 MiB each, 80 seconds for `resolve` and 20 minutes for `graph`.
+Other limits: metadata files up to 8 MiB, artifacts up to 256 MiB each, build scripts below 64 KiB, 24 parent POMs per library, 48 parallel transfers, four parallel checksum, unzip and signature processes, two D8 processes with serial collection and heaps of at most 512 MiB each, 80 seconds for `resolve` and 20 minutes for `graph`.
 
 ## Local JARs
 
