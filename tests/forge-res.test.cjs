@@ -230,7 +230,8 @@ test('manifests merge with tools rules and placeholders and stay cached until an
 
 test('an XML edit recompiles one file and the helper signs the same bytes as apksigner', sdk, async t => {
   const a = setup(t), b = setup(t)
-  const build = (f, extra) => f.call('build', {trust:true}, extra)
+  // Both projects compile with the command-line tools, so only signing differs.
+  const build = (f, extra) => f.call('build', {trust:true}, {BS_FORGE_CODE:'0', ...extra})
   const apk = f => path.join(f.project, 'app/build/outputs/apk/debug/app-debug.apk')
   for (const f of [a, b]) assert.deepEqual(f.call('create', {root:f.project, name:'Orbit', package:'com.example.orbit', language:'java'}), {ok:true})
   const one = build(a)

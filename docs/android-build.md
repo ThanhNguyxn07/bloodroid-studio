@@ -54,7 +54,9 @@ flavor-specific tasks or renamed APK outputs require their own Gradle workflow.
 2. The Kotlin compiler reads Java declarations. Then `javac` reads the Kotlin
    classes. Both target Java 8 bytecode. Libraries go on the compiler
    classpath and into DEX. Studio uses D8 from the verified R8 distribution
-   or Android build tools, with Ubuntu's `dx` available for Java.
+   or Android build tools, with Ubuntu's `dx` available for Java. The
+   compilers and D8 run inside the build helper and repeat only what an edit
+   changed. See [Kotlin and Java compilation](kotlin-builds.md).
 3. Studio joins the linked resources and the compressed DEX files into one
    aligned archive and signs it with `~/.android/debug.keystore`. On first
    use it creates this debug key outside the project. Keep signing keys out
@@ -63,13 +65,15 @@ flavor-specific tasks or renamed APK outputs require their own Gradle workflow.
    from the APK before replacing the previous direct build. A failed build
    may leave an older APK on disk. Deploy only the latest successful result.
 
-Signing and signature verification run in a small helper JVM that uses the
-same `apksig` library as `apksigner` and produces the same bytes. Signing
-starts it and the build stops it once the APK is signed, so nothing stays
-in memory after a build. A build that compiles code also stops it before
-the compilers run. While the helper is starting, or when it is
-unavailable, the worker runs `apksigner` itself. Set `BS_FORGE_HELPER=0` to
-always use the command-line tools. Without `aapt2`, or with
+Compilation, DEX, signing and signature verification run in a small helper
+JVM. It signs with the same `apksig` library as `apksigner` and produces the
+same bytes. A build starts it when it has work for it and stops it once the
+APK is signed, so nothing stays in memory after a build. A build that runs
+the command-line compilers also stops it before they run. While the helper
+is unavailable, the worker runs `kotlinc`, `javac`, D8 and `apksigner`
+itself. Set `BS_FORGE_HELPER=0` to always use the command-line tools, or
+`BS_FORGE_CODE=0` to keep only compilation and DEX out of the helper.
+Without `aapt2`, or with
 `BS_FORGE_AAPT=1`, the resource step uses `aapt`.
 
 Studio checks SHA-256 digests of the direct inputs, including source paths and
@@ -79,8 +83,9 @@ output digest. A **DEX cache hit** reuses a single DEX when the code,
 compiler inputs, generated resource IDs and cached DEX still match. Changing
 a label can reuse DEX while changing a resource ID triggers recompilation.
 A clean build can be forced by removing the project's generated `app/build`
-directory. Cache records are stored under `$BS_DATA/build-cache` and compiled
-resources under `$BS_DATA/forge-res`. Tool files outside the project are
+directory. Cache records are stored under `$BS_DATA/build-cache`, compiled
+resources under `$BS_DATA/forge-res` and compiled classes with the
+compilers' incremental state under `$BS_DATA/forge-code`. Tool files outside the project are
 hashed once and checked again by size, timestamps and inode. Gradle manages
 its own incremental work.
 
@@ -101,7 +106,7 @@ From a complete checkout, compile the workers and run the focused tests.
 ```sh
 ./build.sh
 node --test native/builder.test.cjs
-BS_FORGE_APK=1 node --test tests/forge-res.test.cjs
+BS_FORGE_APK=1 node --test tests/forge-res.test.cjs tests/forge-code.test.cjs
 ```
 
 Tests use temporary projects and signing keys. The Java APK checks require a

@@ -13,6 +13,7 @@ mod forge_zip;
 mod forge_manifest;
 mod forge_res;
 mod forge_pack;
+mod forge_code;
 
 fn create_file(path: &str, text: &str) -> bool {
     sys.mkdirs(sys.parent(path)) && sys.create(path, text)
@@ -193,14 +194,26 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
         } else if str_len(state.record) > 0 {
             log.push_str("Recompiling code and resource IDs with current libraries and tools.\n");
         }
-        apk.extend(&mut java, &generated);
-        forge_pack.rest();
-        let compile_error = apk.compile(work, &java, &kt, libs, log);
-        if str_len(compile_error) > 0 { return apk.fail(compile_error); }
-        let dex = sys.now_ms();
-        let dex_error = forge_dex.dex(work, libs, log);
-        apk.timing(log, "DEX", dex);
-        if str_len(dex_error) > 0 { return apk.fail(dex_error); }
+        // Jars from app/libs may refer to the app. They take the whole-program path.
+        let mut fast = forge_code.Result { state:2, text:"" };
+        // Kotlin compiles in the build helper. Java alone starts faster and
+        // smaller as javac and D8, unless the helper is kept warm.
+        if !local_tree(suffix) && (kt.len() > 0 || forge_helper.warm()) {
+            let clean = !sys.is_file(sys.join(state.dir, "bloodroid.dex"));
+            fast = forge_code.build(sys.env("BS_PROJECT"), src, work, &java, &kt, sys.join(work, "gen"), &*libs, clean);
+        }
+        if fast.state == 1 { return apk.fail(fast.text); }
+        log.push_str(fast.text);
+        if fast.state == 2 {
+            apk.extend(&mut java, &generated);
+            forge_pack.rest();
+            let compile_error = apk.compile(work, &java, &kt, libs, log);
+            if str_len(compile_error) > 0 { return apk.fail(compile_error); }
+            let dex = sys.now_ms();
+            let dex_error = forge_dex.dex(work, libs, log);
+            apk.timing(log, "DEX", dex);
+            if str_len(dex_error) > 0 { return apk.fail(dex_error); }
+        }
     }
     if !sys.is_file(sys.join(work,"dex.zip")) {
         let zip = sys.now_ms();
@@ -318,6 +331,7 @@ fn build(req: &str) -> &str {
     let work = apk.temp(sys.join(root, "app/build"));
     if str_len(work) == 0 { return apk.fail("Cannot stage debug build"); }
     let result = direct(suffix, src, work, id, output, &mut libs, &mut notes);
+    forge_helper.quit();
     apk.cleanup(work);
     apk.timing(&mut notes, "BloodForge total", start);
     let log = str_concat(notes.as_str(),json.get(result,"log"));
@@ -342,6 +356,29 @@ fn resources(req: &str) -> &str {
     json.cat("{\"ok\":true,\"log\":", json.quote(log.as_str()), json.cat(",\"out\":", json.quote(out), "}"))
 }
 
+// Kotlin, Java, annotation processors and optionally DEX for one module of
+// a project model. See docs/kotlin-builds.md for the model.
+fn code(req: &str) -> &str {
+    if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
+    let root = sys.env("BS_PROJECT");
+    if !root.starts_with("/") || !sys.is_dir(root) { return apk.fail("Open an Android project first"); }
+    let model = json.field(req, "model");
+    let out = json.get(req, "out");
+    if !json.is_object(model) || !out.starts_with("/") || !scaffold.printable(out) {
+        return apk.fail("Expected a code model and an absolute output directory");
+    }
+    let start = sys.now_ms();
+    let mut log = String.new();
+    let error = forge_code.model(model, out, &mut log);
+    forge_helper.quit();
+    if str_len(error) > 0 { return apk.fail(str_concat(log.as_str(), error)); }
+    apk.timing(&mut log, "Code total", start);
+    let mut result = json.cat("{\"ok\":true,\"log\":", json.quote(log.as_str()), ",\"classes\":[");
+    result = json.cat(result, json.quote(sys.join(out, "classes/kotlin")), ",");
+    result = json.cat(result, json.quote(sys.join(out, "classes/java")), "]");
+    json.cat(result, ",\"out\":", json.cat(json.quote(out), "}", ""))
+}
+
 // Joins archives the way packaging does. Used by tests and benchmarks.
 fn join(req: &str) -> &str {
     let list = json.field(req, "inputs");
@@ -363,14 +400,21 @@ fn join(req: &str) -> &str {
 fn main() -> i32 {
     // The detached helper launcher has no request on stdin.
     if str_eq(args_get(1), "forge-helper") {
-        println_str(forge_helper.launch(str_eq(args_get(2), "classes")));
+        println_str(forge_helper.launch(args_get(2)));
         return 1;
+    }
+    // Setup prepares the compiler class archive. There is no request either.
+    if str_eq(args_get(1), "forge-archive") {
+        let error = forge_code.archive();
+        println_str(error);
+        return if str_len(error) == 0 { 0 } else { 1 };
     }
     let req = json.read();
     if !json.valid(req) { println_str(json.error("Invalid request")); return 0; }
     if str_eq(args_get(1), "create") { println_str(create(req)); }
     else if str_eq(args_get(1), "build") { println_str(build(req)); }
     else if str_eq(args_get(1), "resources") { println_str(resources(req)); }
+    else if str_eq(args_get(1), "code") { println_str(code(req)); }
     else if str_eq(args_get(1), "join") { println_str(join(req)); }
     else { println_str(json.error("Unknown builder operation")); }
     0
