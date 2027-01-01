@@ -141,4 +141,46 @@ browserSuite('Workspace IPC', browserTest => {
     assert.equal(await view.evaluate(el => el.style.color), 'rgb(18, 52, 86)')
     assert.ok(!(await page.evaluate(() => reads)).includes('res/values-fr/strings.xml'))
   })
+
+  browserTest('refresh re-reads only resources whose stamp changed', async page => {
+    await page.route('http://workspace.test/**', route => {
+      const file = new URL(route.request().url()).pathname.slice(1)
+      if (!/^[\w.-]+\.(html|css|js|svg)$/.test(file)) return route.fallback()
+      return route.fulfill({path:path.join(app,'web',file)})
+    })
+    await page.addInitScript(() => {
+      const android = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+      window.texts = {
+        'res/layout/main.xml': `<TextView ${android} android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/title" />`,
+        'res/values/strings.xml': '<resources><string name="title">Base</string></resources>',
+        'res/values-night/strings.xml': '<resources><string name="night">Night</string></resources>',
+      }
+      window.stamps = Object.fromEntries(Object.keys(texts).map(p=>[p,'1']))
+      window.reads = []
+      const project = {name:'Cached',key:'cached',root:'/Cached',files:Object.keys(texts)}
+      window.bloodroid = {platform:'linux', async request(op, args) {
+        switch (op) {
+          case 'info':
+          case 'refresh': return project
+          case 'stamps': return {stamps:Object.fromEntries(args.paths.map(p=>[p,stamps[p]]))}
+          case 'read': reads.push(args.path); return {text:texts[args.path],revision:'initial'}
+          case 'analyze':
+          case 'index': return {tokens:[],diagnostics:[],symbols:[]}
+          case 'devices': return {devices:[],avds:[],errors:[],virtual:{state:'stopped'}}
+          default: throw Error('Unexpected request '+op)
+        }
+      }}
+    })
+    await page.goto('http://workspace.test/index.html')
+    await page.waitForFunction(() => document.querySelector('#status').textContent === 'Ready')
+    await page.waitForFunction(() => reads.length >= 3)
+    const initial = await page.evaluate(() => reads.length)
+    await page.click('#refresh')
+    await page.waitForTimeout(200)
+    assert.equal(await page.evaluate(() => reads.length),initial)
+    await page.evaluate(() => { stamps['res/values/strings.xml'] = '2'; texts['res/values/strings.xml'] = '<resources><string name="title">Changed</string></resources>' })
+    await page.click('#refresh')
+    await page.waitForFunction(() => document.querySelector('#preview').textContent.includes('Changed'))
+    assert.deepEqual(await page.evaluate(n => reads.slice(n),initial),['res/values/strings.xml'])
+  })
 })

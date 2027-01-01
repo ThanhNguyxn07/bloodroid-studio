@@ -19,7 +19,8 @@ const resDir = path => /(?:^|\/)res\/(drawable|layout|values)([^/]*)\//.exec(pat
 const resRank = path => resDir(path)?.[2].length ?? Infinity
 // Locale folders repeat the base keys, so the default preview does not load them.
 const localized = path => /^-(?!car(-|$))([a-z]{2,3}(-r[A-Za-z0-9]{2,3})?|b\+[^-]+)(-|$)/.test(resDir(path)?.[2] ?? '')
-const tabs = new Map(), folded = new Set(), resources = new Map(), parsedValues = new Map()
+const tabs = new Map(), folded = new Set(), resources = new Map(), parsedValues = new Map(), resourceStamps = new Map()
+let qualifiedReady = false
 let project, current, layout, panel = 'Project', tool, trusted, compilerTrusted, running, building
 let index = {symbols:[],diagnostics:[]}, inventory = {devices:[],avds:[],errors:[]}
 let toastTimer, searchTimer, analysisTimer, generation = 0, lookup = 0, scan = 0
@@ -479,7 +480,7 @@ function showPreview(show) {
   if (show) endScreen()
   $('design').hidden = !show
   $('togglePreview').classList.toggle('active',show)
-  if (show) preview()
+  if (show) { preview(); if (!qualifiedReady && project?.root) refresh().catch(warn) }
 }
 $('togglePreview').onclick = $('hidePreview').onclick = () => showPreview($('design').hidden)
 $('layout').onchange = () => openFile($('layout').value)
@@ -497,9 +498,10 @@ function preview() {
     if (kind === 'drawable') values['@drawable/'+basename(path).slice(0,-4)] ??= xml
     if (kind === 'layout') values['@layout/'+basename(path).slice(0,-4)] ??= xml
     if (kind !== 'values') continue
-    let parsed = parsedValues.get(path)
-    if (!parsed || parsed.xml !== xml) {
-      parsed = {xml, entries: []}
+    const stamp = tabs.has(path) ? null : resourceStamps.get(path)
+    let parsed = stamp ? parsedValues.get(path) : null
+    if (!parsed || parsed.stamp !== stamp) {
+      parsed = {stamp, entries: []}
       const doc = new DOMParser().parseFromString(xml,'application/xml')
       for (const child of doc.documentElement.children) {
         const key = '@'+child.tagName+'/'+child.getAttribute('name')
@@ -509,7 +511,14 @@ function preview() {
           parsed.entries.push([key,style])
         } else parsed.entries.push([key,child.textContent])
       }
-      parsedValues.set(path,parsed)
+      if (stamp) {
+        parsedValues.delete(path); parsedValues.set(path,parsed)
+        let total = [...parsedValues.values()].reduce((n,v)=>n+v.entries.length,0)
+        while (parsedValues.size > 100 || total > 10000) {
+          const [oldest,value] = parsedValues.entries().next().value
+          total -= value.entries.length; parsedValues.delete(oldest)
+        }
+      }
     }
     for (const [key,value] of parsed.entries) if (!(key in values)) values[key] = value
   }
@@ -524,6 +533,21 @@ function adopt(info) {
   listed = new Set()
   if (info.partial) loadFolder('').catch(warn)
 }
+async function loadResources(paths, key) {
+  let stamps = {}
+  try { stamps = (await api('stamps',{paths})).stamps || {} } catch { /* older host: re-read */ }
+  if (key !== project.key) return false
+  const changed = paths.filter(p => !resources.has(p) || !stamps[p] || resourceStamps.get(p) !== stamps[p])
+  const reads = await Promise.allSettled(changed.map(async p=>[p,(await api('read',{path:p})).text]))
+  if (key !== project.key) return false
+  for (const r of reads) if (r.status === 'fulfilled') {
+    resources.set(...r.value)
+    if (stamps[r.value[0]]) resourceStamps.set(r.value[0],stamps[r.value[0]])
+    else resourceStamps.delete(r.value[0])
+    parsedValues.delete(r.value[0])
+  }
+  return true
+}
 async function refresh() {
   const key = project.key
   const info = await api('refresh')
@@ -537,11 +561,18 @@ async function refresh() {
   $('layout').replaceChildren(...options.map(p => new Option(basename(p),p)))
   $('layout').value = layout || ''
   if (layout && !wanted.includes(layout)) wanted.push(layout)
-  const reads = await Promise.allSettled(wanted.map(async p=>[p,(await api('read',{path:p})).text]))
-  if (key !== project.key) return
-  resources.clear(); parsedValues.clear()
-  for (const r of reads) if (r.status === 'fulfilled') resources.set(...r.value)
+  for (const p of [...resources.keys()]) if (!wanted.includes(p)) { resources.delete(p); resourceStamps.delete(p); parsedValues.delete(p) }
+  const base = wanted.filter(p=>resRank(p) === 0 || p === layout)
+  const qualified = wanted.filter(p=>!base.includes(p))
+  if (!await loadResources(base,key)) return
   preview()
+  // Qualified folders load lazily after the base preview, and only while it shows.
+  if ($('design').hidden) { qualifiedReady = false; return }
+  const loadQualified = async () => {
+    if (await loadResources(qualified,key)) { qualifiedReady = true; preview() }
+  }
+  if (qualifiedReady) await loadQualified()
+  else loadQualified().catch(warn)
 }
 $('refresh').onclick = refresh
 
@@ -629,7 +660,7 @@ async function loadProject(info) {
   trusted = compilerTrusted = debugging = false
   setApplyOnSave(false)
   tabs.clear()
-  resources.clear(); parsedValues.clear()
+  resources.clear(); parsedValues.clear(); resourceStamps.clear(); qualifiedReady = false
   folded.clear()
   layout = null
   logs = {}
