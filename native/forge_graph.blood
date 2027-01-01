@@ -863,7 +863,7 @@ fn resources(g: &mut Graph, log: &mut String) -> &str {
     let mut i: usize = 0;
     while i < made.len() {
         let rel = sys.slice(made[i], len(source) + 1, len(made[i]));
-        if made[i].ends_with("/R.java") && !made[i].starts_with(own) {
+        if made[i].ends_with("/R.java") && !str_eq(made[i], str_concat(own, "R.java")) {
             let text = sys.read(made[i], 67108864);
             let plain = sys.join(sys.join(g.dir, "rstub"), rel);
             let fixed = sys.join(sys.join(g.dir, "rfinal"), rel);
@@ -943,7 +943,8 @@ fn key(g: &Graph, i: usize) -> &str {
     if number(g.min) < 24 { out.push_str(cat("runtime ", joined(&g.runtime, ":"), "\n")); }
     if kind == 0 {
         lines_under(g, str_concat(sys.join(g.dir, "rfinal"), "/"), &mut out);
-        lines_under(g, str_concat(sys.parent(generated(g, i, "R.java")), "/"), &mut out);
+        lines_under(g, generated(g, i, "R.java"), &mut out);
+        lines_under(g, generated(g, i, "BuildConfig.java"), &mut out);
     } else if kind == 1 {
         lines_under(g, str_concat(sys.join(sys.join(g.dir, "rstub"), scaffold.replace(g.spaces[i], ".", "/")), "/R.java"), &mut out);
         lines_under(g, generated(g, i, "BuildConfig.java"), &mut out);

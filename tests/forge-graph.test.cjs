@@ -85,7 +85,7 @@ test('modules build once, in parallel, and only again when their inputs or an AB
   assert.equal(run('unzip', '-p', apk, 'assets/note.txt'), 'app\n')
   const dex = run('unzip', '-p', apk, 'classes*.dex')
   for (const name of ['Lcom/example/multi/MainActivity;', 'Lcom/example/feature/Greeter;', 'Lcom/example/core/Store;',
-    'Lcom/example/util/Words;', 'Lcom/example/feature/R$string;', 'Lcom/example/core/R$string;', 'Lkotlin/jvm/internal/Intrinsics;']) {
+    'Lcom/example/util/Words;', 'Lcom/example/feature/R$string;', 'Lcom/example/multi/core/R$string;', 'Lkotlin/jvm/internal/Intrinsics;']) {
     assert.ok(dex.includes(name), name)
   }
   assert.match(run('aapt', 'dump', 'badging', apk), /uses-permission: name='android.permission.VIBRATE'/)

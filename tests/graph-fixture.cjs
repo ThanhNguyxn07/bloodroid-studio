@@ -1,6 +1,6 @@
 // A four-module project: a Kotlin app, a Kotlin Android library that exports a
 // Kotlin JVM library with `api`, and a Java Android library used as
-// `implementation`. Shared by tests/forge-graph.test.cjs and perf/forge/graph.cjs.
+// `implementation`, whose namespace lies below the app's. Shared by tests/forge-graph.test.cjs and perf/forge/graph.cjs.
 const android = (plugin, namespace, rest = '') => `plugins {
     id '${plugin}'
     id 'org.jetbrains.kotlin.android'
@@ -23,7 +23,7 @@ const files = {
   'app/build.gradle': android('com.android.application', 'com.example.multi') + "dependencies {\n    implementation project(':feature')\n}\n",
   'feature/build.gradle': android('com.android.library', 'com.example.feature') +
     "dependencies {\n    api project(':util')\n    implementation project(':core')\n}\n",
-  'core/build.gradle': android('com.android.library', 'com.example.core').replace("    id 'org.jetbrains.kotlin.android'\n", '').replace("    kotlinOptions { jvmTarget = '17' }\n", ''),
+  'core/build.gradle': android('com.android.library', 'com.example.multi.core').replace("    id 'org.jetbrains.kotlin.android'\n", '').replace("    kotlinOptions { jvmTarget = '17' }\n", ''),
   'util/build.gradle': "plugins {\n    id 'org.jetbrains.kotlin.jvm'\n}\nkotlin { jvmToolchain(17) }\n",
   'app/src/main/AndroidManifest.xml': `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -76,6 +76,7 @@ class Greeter(private val context: Context) {
   'core/src/main/java/com/example/core/Store.java': `package com.example.core;
 
 import android.content.Context;
+import com.example.multi.core.R;
 
 public class Store {
     public static final int VERSION = 3;
