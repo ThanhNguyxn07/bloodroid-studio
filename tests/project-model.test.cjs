@@ -738,7 +738,7 @@ test('the direct builder takes plugins and identity from the model', t => {
   // A script the template check rejects still goes to Gradle exactly as before.
   fs.appendFileSync(path.join(root, 'app/build.gradle'), '\nandroid { buildFeatures { viewBinding true } }\n')
   assert.equal(f.call('read', {}, { BS_PROJECT: root }).state, 'native')
-  assert.match(run('build', { trust: true }).log, /Custom Android build requires Gradle\.\nProvide gradlew or install Gradle in Studio\./)
+  assert.match(run('build', { trust: true }).log, /Custom Android build requires Gradle\.[^\n]*\nProvide gradlew or install Gradle in Studio\./)
 })
 
 test('real Gradle writes the model the reader produces', { skip: process.env.BS_MODEL_GRADLE ? false : 'set BS_MODEL_GRADLE=1 with BS_GRADLE or a gradlew in BS_MODEL_PROJECT' }, t => {

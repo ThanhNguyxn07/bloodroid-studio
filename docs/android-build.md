@@ -48,6 +48,13 @@ Studio reads the Gradle build files of every project without running Gradle
 and shows the result in the status bar. See [Project model](project-model.md).
 The direct build takes the namespace and the Kotlin plugin from that model.
 
+An app with library modules builds without Gradle when the model describes
+all of it, even when the project has a wrapper. Each module compiles on its
+own, in parallel within the cores and memory of the machine, and only again
+when its sources or the ABI of a module below it change. See [Module
+builds](module-builds.md). When the project uses something that build does
+not cover, Studio runs Gradle and the log starts with the reason.
+
 ## Direct compilation and reuse
 
 1. The worker stages a private manifest and compiles resources with `aapt2`.
