@@ -142,7 +142,7 @@ test('deploy trusts only the build artifact, stops the selected package and chec
   const {call,env,actions,apk,join}=fixture(t)
   const run=()=>call('execute',{action:'run',serial:'phone',apk:'/evil.apk',package:'other.pkg'})
   assert.equal(run().ok,true)
-  assert.deepEqual(actions().filter(a=>a[3]!=='cat'),[
+  assert.deepEqual(actions().filter(a=>!a[3].startsWith('u=$(')),[
     ['-s','phone','install','-r',apk],
     ['-s','phone','shell','am','start','-W','-n','org.example/.MainActivity']
   ])

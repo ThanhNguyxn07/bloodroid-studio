@@ -44,6 +44,10 @@ or supply a compatible project wrapper. A failed build returns the error
 without trying another build system. Projects with alternate modules,
 flavor-specific tasks or renamed APK outputs require their own Gradle workflow.
 
+Studio reads the Gradle build files of every project without running Gradle
+and shows the result in the status bar. See [Project model](project-model.md).
+The direct build takes the namespace and the Kotlin plugin from that model.
+
 ## Direct compilation and reuse
 
 1. The worker stages a private manifest and runs `aapt` to generate resources
