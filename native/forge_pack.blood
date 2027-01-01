@@ -10,16 +10,8 @@ fn key_lines(op: &str) -> Vec<&str> {
     lines
 }
 
-// A helper that is still running from the last build loads its signer while
-// resources link. A build never starts one before it has work for it.
-pub fn prepare() {
-    if str_len(forge_helper.signer_jar()) == 0 { return; }
-    let lines = key_lines("warm");
-    forge_helper.post(&lines, forge_helper.id());
-}
-
-// Compilers are about to run. The helper leaves first, so that its memory
-// does not add to theirs. Signing starts it again.
+// The helper leaves before compilers run and as soon as a build has signed,
+// so its memory never adds to theirs and nothing stays behind a build.
 pub fn rest() {
     let lines = apk.command("quit");
     forge_helper.request(&lines, forge_helper.id(), 2000);
@@ -65,16 +57,19 @@ pub fn pack(work: &str, log: &mut String) -> Packed {
     lines.push(str_concat("in=", aligned));
     lines.push(str_concat("out=", sys.join(work, "signed.apk")));
     let id = forge_helper.id();
-    // Without a running helper, start one and wait for its socket. That is
-    // quicker than the two JVM starts of the command-line tools.
+    // Start the helper and wait for its socket. That is quicker than the two
+    // JVM starts of the command-line tools. Its classes are compiled after
+    // the first build has signed, never next to another JVM.
     let end = signing + 1500;
+    let ready = forge_helper.compiled(id);
     let mut reply = forge_helper.request(&lines, id, 120000);
-    if reply.state == 2 { forge_helper.start(); }
-    while reply.state == 2 && sys.now_ms() < end && forge_helper.compiled(id) {
+    if reply.state == 2 && ready { forge_helper.start(); }
+    while reply.state == 2 && sys.now_ms() < end && ready {
         forge_helper.pause(10);
         reply = forge_helper.request(&lines, id, 120000);
     }
     if reply.state == 0 && reply.text.starts_with("sha256=") && str_len(reply.text) >= 71 {
+        rest();
         apk.timing(log, "Sign and verify", signing);
         return Packed { error:"", attested:sys.slice(reply.text, 7, 71) };
     }
@@ -82,5 +77,6 @@ pub fn pack(work: &str, log: &mut String) -> Packed {
     sys.remove(sys.join(work, "signed.apk"));
     let signed = apk.sign(work);
     apk.timing(log, "Sign", signing);
+    if !ready { forge_helper.stage(); }
     Packed { error:signed, attested:"" }
 }

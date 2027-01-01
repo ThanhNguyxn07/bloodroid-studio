@@ -4,7 +4,7 @@
 // needs its jars: set BS_MERGER_DIR, GRADLE_USER_HOME or GRADLE_RO_DEP_CACHE
 // to a place that holds manifest-merger 31.7.3 and its dependencies.
 const assert = require('node:assert/strict')
-const {execFileSync, spawnSync} = require('node:child_process')
+const {execFileSync, spawn, spawnSync} = require('node:child_process')
 const {createHash} = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -246,7 +246,7 @@ test('an XML edit recompiles one file and the helper signs the same bytes as apk
 
   const strings = 'app/src/main/res/values/strings.xml'
   for (const f of [a, b]) f.write(strings, f.read(strings).replace('Focus timer', 'Focus clock'))
-  // The helper started with the first build. Give its JVM a moment to listen.
+  // The helper classes compile after the first build. Until then apksigner signs.
   let edited
   for (let i = 0; i < 40; i++) {
     edited = build(a)
@@ -276,26 +276,41 @@ test('an XML edit recompiles one file and the helper signs the same bytes as apk
   assert.match(b.run('aapt', 'dump', '--values', 'resources', apk(b)), /Focus again/)
 })
 
-test('the helper JVM stops when idle and when its session ends', sdk, async t => {
+test('the helper JVM leaves with the build, when idle and when its session ends', sdk, async t => {
   const f = setup(t)
   const socket = path.join(f.env.BS_SESSION, 'forge.sock')
   const alive = () => spawnSync('pgrep', ['-f', 'ForgeHelper ' + socket]).status === 0
+  const compiled = () => spawnSync('find', [f.dir, '-name', 'ForgeHelper.class']).stdout.length > 0
   const until = async (check, ms) => {
     for (let waited = 0; waited < ms; waited += 100) { if (check()) return true; await sleep(100) }
     return check()
   }
   assert.deepEqual(f.call('create', {root:f.project, name:'Orbit', package:'com.example.orbit', language:'java'}), {ok:true})
-  assert.equal(f.call('build', {trust:true}, {BS_FORGE_IDLE_MS:'1500'}).ok, true)
-  // The first start also compiles the helper.
-  assert.ok(await until(() => fs.existsSync(socket) && alive(), 30000), 'helper did not start')
+  // The first build signs with apksigner. The helper classes compile after it.
+  const first = f.call('build', {trust:true})
+  assert.equal(first.ok, true, first.log)
+  assert.match(first.log, /\nSign · /)
+  assert.ok(await until(compiled, 30000), 'helper classes were not compiled')
+  assert.ok(!alive())
+
+  // The next build signs in the helper, which is gone when the build returns.
+  const strings = 'app/src/main/res/values/strings.xml'
+  f.write(strings, f.read(strings).replace('Focus timer', 'Focus clock'))
+  const second = f.call('build', {trust:true})
+  assert.match(second.log, /Sign and verify/)
+  assert.ok(await until(() => !alive() && !fs.existsSync(socket), 3000), 'helper outlived its build')
+
+  // Started alone, it stops when idle.
+  const launch = idle => spawn(path.join(f.env.BS_BIN, 'builder'), ['forge-helper'],
+    {cwd:f.dir, env:{...f.env, BS_FORGE_IDLE_MS:idle}, stdio:'ignore', detached:true}).unref()
+  launch('1500')
+  assert.ok(await until(() => fs.existsSync(socket) && alive(), 15000), 'helper did not start')
   assert.equal(fs.statSync(socket).mode & 0o077, 0)
   assert.ok(await until(() => !alive(), 8000), 'helper did not stop when idle')
   assert.ok(!fs.existsSync(socket))
 
   // A long timeout, then the window closes and removes its session.
-  const strings = 'app/src/main/res/values/strings.xml'
-  f.write(strings, f.read(strings).replace('Focus timer', 'Focus clock'))
-  assert.equal(f.call('build', {trust:true}, {BS_FORGE_IDLE_MS:'600000'}).ok, true)
+  launch('600000')
   assert.ok(await until(alive, 15000), 'helper did not restart')
   fs.rmSync(f.env.BS_SESSION, {recursive:true, force:true})
   assert.ok(await until(() => !alive(), 8000), 'helper outlived its session')

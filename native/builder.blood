@@ -174,8 +174,6 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
     else if str_eq(state.all, json.get(state.record,"inputs")) {
         log.push_str("Previous APK missing or changed. Rebuilding.\n");
     } else { log.push_str("Build inputs changed. Checking reusable stages.\n"); }
-    // A running helper loads its signer while the stages below run.
-    forge_pack.prepare();
     let resources = sys.now_ms();
     let resource_error = build_cache.resources(&state, src, work, id, log);
     apk.timing(log, "Resources", resources);
@@ -365,7 +363,7 @@ fn join(req: &str) -> &str {
 fn main() -> i32 {
     // The detached helper launcher has no request on stdin.
     if str_eq(args_get(1), "forge-helper") {
-        println_str(forge_helper.launch());
+        println_str(forge_helper.launch(str_eq(args_get(2), "classes")));
         return 1;
     }
     let req = json.read();
