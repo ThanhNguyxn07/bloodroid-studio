@@ -830,7 +830,7 @@ fn zip_tree(dir: &str, prefix: &str, zip: &str) -> &str {
         let first = i;
         let mut size: usize = 0;
         while i < files.len() && i - first < 1000 && size < 200000 {
-            if !files[i].ends_with(".class") {
+            if !files[i].ends_with(".class") && !files[i].ends_with(".kotlin_module") {
                 add.push(sys.slice(files[i], skip, len(files[i])));
                 size += len(files[i]);
             }
@@ -1561,7 +1561,7 @@ fn libraries(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
         unzip.push("-x"); unzip.push("*.class"); unzip.push("META-INF/MANIFEST.MF");
         unzip.push("META-INF/*.SF"); unzip.push("META-INF/*.DSA"); unzip.push("META-INF/*.RSA"); unzip.push("META-INF/*.EC");
         unzip.push("META-INF/maven/*"); unzip.push("META-INF/proguard/*"); unzip.push("META-INF/com.android.tools/*");
-        unzip.push("META-INF/versions/*"); unzip.push("*.kotlin_metadata"); unzip.push("module-info.class");
+        unzip.push("META-INF/versions/*"); unzip.push("*.kotlin_metadata"); unzip.push("META-INF/*.kotlin_module"); unzip.push("module-info.class");
         unzip.push("-d"); unzip.push(stage);
         let result = sys.run(&unzip, tmp, "", 120000, 65536);
         if result.code != 0 && result.code != 1 && result.code != 11 { return cat("Cannot read ", jars[i], ""); }

@@ -79,10 +79,11 @@ test('modules build once, in parallel, and only again when their inputs or an AB
   const run = (cmd, ...args) => execFileSync(cmd, args, {env, maxBuffer:64 << 20}).toString('latin1')
   const names = run('unzip', '-Z1', apk).split('\n')
   for (const name of ['AndroidManifest.xml', 'resources.arsc', 'classes.dex', 'classes5.dex', 'assets/note.txt',
-    'META-INF/app_debug.kotlin_module', 'META-INF/util.kotlin_module', 'kotlin/kotlin.kotlin_builtins']) {
+    'kotlin/kotlin.kotlin_builtins']) {
     assert.ok(names.includes(name), name)
   }
   assert.equal(run('unzip', '-p', apk, 'assets/note.txt'), 'app\n')
+  assert.ok(!names.some(name => name.endsWith('.kotlin_module')), 'Gradle leaves Kotlin module files out')
   const dex = run('unzip', '-p', apk, 'classes*.dex')
   for (const name of ['Lcom/example/multi/MainActivity;', 'Lcom/example/feature/Greeter;', 'Lcom/example/core/Store;',
     'Lcom/example/util/Words;', 'Lcom/example/feature/R$string;', 'Lcom/example/multi/core/R$string;', 'Lkotlin/jvm/internal/Intrinsics;']) {

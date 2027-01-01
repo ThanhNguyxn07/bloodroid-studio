@@ -100,9 +100,9 @@ is no merge step, so an edit in one module rewrites only that module's DEX.
 The libraries are merged into one archive once, from the per-library DEX
 files the resolver keeps, until a dependency changes.
 
-Files that Gradle packages as Java resources are included: Kotlin module
-files, `kotlin_builtins`, version markers and `META-INF/services`, whose
-entries are joined. Assets come from the app, then modules, then libraries,
+Files that Gradle packages as Java resources are included:
+`kotlin_builtins`, version markers and `META-INF/services`, whose
+entries are joined. Kotlin module files are left out, as in Gradle. Assets come from the app, then modules, then libraries,
 and the first copy of a path wins.
 
 ## State
