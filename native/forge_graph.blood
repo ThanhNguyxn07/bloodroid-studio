@@ -1276,7 +1276,6 @@ pub fn build(root: &str, output: &str) -> Outcome {
         return Outcome { result: apk.success("APK cache hit. Verified signed APK unchanged.", output,
             json.get(record, "package"), json.get(record, "activity"), json.get(record, "apk")), reason: "" };
     }
-    forge_pack.prepare();
     let res_error = resources(&mut g, &mut log);
     if len(res_error) > 0 { sys.unlock(lock); return Outcome { result: apk.fail(str_concat(log.as_str(), res_error)), reason: "" }; }
     // Two more nodes: the R classes of modules and libraries, and the libraries themselves.
@@ -1304,7 +1303,8 @@ pub fn build(root: &str, output: &str) -> Outcome {
     let compile_error = schedule(&mut g, &mut log);
     if len(compile_error) > 0 { sys.unlock(lock); return Outcome { result: apk.fail(str_concat(log.as_str(), compile_error)), reason: "" }; }
     // The compilers are done. The helper boots while the APK is put together.
-    forge_helper.start();
+    // Its classes are compiled after the first build has signed, never here.
+    if forge_helper.compiled(forge_helper.id()) { forge_helper.start(); }
     let result = package(&g, output, all, &mut log);
     sys.unlock(lock);
     apk.timing(&mut log, "BloodForge total", start);
