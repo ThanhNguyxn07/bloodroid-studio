@@ -10,13 +10,19 @@ fn key_lines(op: &str) -> Vec<&str> {
     lines
 }
 
-// Start the helper and load its signer while resources and code compile.
+// A helper that is still running from the last build loads its signer while
+// resources link. A build never starts one before it has work for it.
 pub fn prepare() {
     if str_len(forge_helper.signer_jar()) == 0 { return; }
-    let id = forge_helper.id();
     let lines = key_lines("warm");
-    if forge_helper.post(&lines, id) { return; }
-    forge_helper.start();
+    forge_helper.post(&lines, forge_helper.id());
+}
+
+// Compilers are about to run. The helper leaves first, so that its memory
+// does not add to theirs. Signing starts it again.
+pub fn rest() {
+    let lines = apk.command("quit");
+    forge_helper.request(&lines, forge_helper.id(), 2000);
 }
 
 pub fn dex_zip(work: &str) -> &str {
@@ -65,10 +71,11 @@ pub fn sign(work: &str, log: &mut String) -> Packed {
     lines.push(str_concat("in=", aligned));
     lines.push(str_concat("out=", sys.join(work, "signed.apk")));
     let id = forge_helper.id();
-    // A helper started for this build may still be opening its socket. That
-    // is quicker to wait for than two more JVM starts.
+    // Without a running helper, start one and wait for its socket. That is
+    // quicker than the two JVM starts of the command-line tools.
     let end = signing + 1500;
     let mut reply = forge_helper.request(&lines, id, 120000);
+    if reply.state == 2 { forge_helper.start(); }
     while reply.state == 2 && sys.now_ms() < end && forge_helper.compiled(id) {
         forge_helper.pause(10);
         reply = forge_helper.request(&lines, id, 120000);

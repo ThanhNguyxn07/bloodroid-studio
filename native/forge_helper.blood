@@ -394,7 +394,11 @@ pub fn launch() -> &str {
         if !sys.is_file(sys.join(dir, "ForgeHelper.class")) { return "Cannot publish helper classes"; }
     }
     let mut args = apk.command(java);
-    args.push(heap()); args.push("-Xss512k");
+    // A small start heap, the light compiler and two malloc arenas keep the
+    // idle helper near 50 MiB. Signing takes about 20 ms longer for it.
+    sys.setenv("MALLOC_ARENA_MAX", "2");
+    args.push(heap()); args.push("-Xms4m"); args.push("-Xss512k");
+    args.push("-XX:TieredStopAtLevel=1"); args.push("-XX:CICompilerCount=1"); args.push("-XX:-UsePerfData");
     args.push("-XX:+UseSerialGC");
     args.push("-XX:MinHeapFreeRatio=10"); args.push("-XX:MaxHeapFreeRatio=30");
     args.push("-XX:MaxMetaspaceSize=96m");

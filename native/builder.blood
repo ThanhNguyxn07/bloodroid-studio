@@ -183,7 +183,7 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
     else if str_eq(state.all, json.get(state.record,"inputs")) {
         log.push_str("Previous APK missing or changed. Rebuilding.\n");
     } else { log.push_str("Build inputs changed. Checking reusable stages.\n"); }
-    // The signer loads in the helper JVM while the stages below run.
+    // A running helper loads its signer while the stages below run.
     forge_pack.prepare();
     let resources = sys.now_ms();
     let resource_error = build_cache.resources(&state, src, work, id, log);
@@ -205,6 +205,7 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
             log.push_str("Recompiling code and resource IDs with current libraries and tools.\n");
         }
         apk.extend(&mut java, &generated);
+        forge_pack.rest();
         let compile_error = apk.compile(work, &java, &kt, libs, log);
         if str_len(compile_error) > 0 { return apk.fail(compile_error); }
         let dex = sys.now_ms();

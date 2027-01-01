@@ -10,13 +10,17 @@ a warm JVM.
 
 - A build starts the helper when it has work for it. Nothing starts it at
   launch.
+- A build that has to compile code asks the helper to exit first and
+  starts it again for signing. Compilers and the helper never hold memory
+  at the same time.
 - It exits after two minutes without a request (`BS_FORGE_IDLE_MS`), when
   its socket file is removed or replaced, and when the Studio window
   closes and removes the session directory.
 - One helper serves a session. A second start finds the first one
   listening and exits.
 - The heap is capped at 96 MiB (`BS_FORGE_HEAP_MB`), with the serial
-  collector, a 96 MiB class space and a 32 MiB code cache. After two quiet
+  collector, the light JIT compiler, a 96 MiB class space and a 32 MiB
+  code cache. It holds about 50 MiB while idle. After two quiet
   seconds it collects once and returns free heap to the system. While idle
   it wakes once a second to check its socket and the clock.
 - `BS_FORGE_HELPER=0` turns it off. The build then runs the command-line
@@ -54,6 +58,7 @@ update or a changed tool therefore replaces a running helper.
 | Operation | Arguments | Result |
 | --- | --- | --- |
 | `ping` | none | empty |
+| `quit` | none | Replies, then exits |
 | `warm` | `ks`, `pass`, `alias` | Loads the signing classes and the key |
 | `sign` | `in`, `out`, `ks`, `pass`, `alias` | Signs, verifies and returns `sha256=` of the output |
 | `verify` | `apk` | Verifies the signature |

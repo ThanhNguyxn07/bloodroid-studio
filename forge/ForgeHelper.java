@@ -53,7 +53,7 @@ public final class ForgeHelper {
         if (!lines.get(0).equals(identity)) return null;
         String op = lines.get(1);
         List<String> args = lines.subList(2, lines.size());
-        if (op.equals("ping")) return "";
+        if (op.equals("ping") || op.equals("quit")) return "";
         // Each operation lives in its own class so that a missing optional
         // library only disables the operation that needs it.
         String name = TOOLS.get(op);
@@ -117,9 +117,12 @@ public final class ForgeHelper {
                     client.configureBlocking(true);
                     String reply;
                     try {
-                        String result = handle(identity, request(client));
-                        stale = result == null;
-                        reply = stale ? "stale\n" : "ok\n" + result;
+                        List<String> lines = request(client);
+                        String result = handle(identity, lines);
+                        // A build that is about to run compilers asks the
+                        // helper to leave, so the two never add up in memory.
+                        stale = result == null || lines.get(1).equals("quit");
+                        reply = result == null ? "stale\n" : "ok\n" + result;
                     } catch (Throwable e) {
                         Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
                         String message = cause.getMessage();
