@@ -14,6 +14,7 @@ Build the Blood workers from the repository root first. Run `npm test` for the N
 | Java and Kotlin templates, explicit build trust, signing, caching, failures and dependency handling | `native-deploy.test.cjs`, `native-setup.test.cjs`, `deps.test.cjs`, `../native/builder.test.cjs` |
 | Gradle build files read without Gradle, import reasons, model cache and the one-time Gradle import | `project-model.test.cjs` |
 | Device selection, screen input, PID filtering, AVDs, debugger breakpoints and cleanup | `native-device.test.cjs`, `native-deploy.test.cjs` |
+| Deployment records across restarts, device verification, single regular install, failed installs and launches | `p23-deploy.test.cjs` |
 | Packaged launch, preload isolation, actual editor to disk, import and build | `acceptance.cjs`, `electron-smoke.cjs`, `installer.test.cjs` |
 
 The desktop boundary is now IPC. The router suites launch native executables with scoped temporary projects and session directories. Browser-only tests intercept requests locally. Onboarding and workspace UI tests supply simulated replies to control races and failure states. Device tests use fixture transports and can run JDB against a local Java process.
