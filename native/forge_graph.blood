@@ -1342,6 +1342,79 @@ fn spent(log: &mut String, label: &str, start: i64) {
     log.push_str(cat(label, " ", cat(int_to_string((sys.now_ms() - start) as i32), " ms", ". ")));
 }
 
+// Class data sharing for the compiler JVMs. Each module starts its own
+// kotlinc, javac and D8, and most of a small module's time is the JVM
+// loading the tool. The first run of a tool writes an archive of its loaded
+// classes; later runs map it, which starts faster and uses less memory.
+struct Shared { flags: Vec<&str>, making: &str, path: &str, lock: i32 }
+
+fn share(tool: &str, cp: &str, prefix: &str) -> Shared {
+    let mut flags: Vec<&str> = Vec.new();
+    let data = sys.env("BS_DATA");
+    if str_eq(sys.env("BS_FORGE_CDS"), "0") || jdk() < 13 || !data.starts_with("/") {
+        return Shared { flags: flags, making: "", path: "", lock: -1 };
+    }
+    let dir = sys.join(sys.join(data, "forge-graph"), "cds");
+    if sys.is_link(dir) || !sys.mkdirs(dir) { return Shared { flags: flags, making: "", path: "", lock: -1 }; }
+    let mut ident = String.new();
+    ident.push_str(forge_helper.stat_id(sys.real(sys.which("java"))));
+    let parts = split(cp, ":");
+    let mut i: usize = 0;
+    while i < parts.len() {
+        ident.push_str("\n");
+        ident.push_str(forge_helper.stat_id(parts[i]));
+        i += 1;
+    }
+    let mut b = mem.new(64);
+    mem.hash(&mut b, mem.ptr(ident.as_str()), len(ident.as_str()));
+    let start = str_concat(tool, "-");
+    let name = cat(start, mem.keep(b.p, b.len), ".jsa");
+    mem.release(&mut b);
+    let path = sys.join(dir, name);
+    if sys.is_file(path) {
+        flags.push(cat(prefix, "-XX:SharedArchiveFile=", path));
+        flags.push(str_concat(prefix, "-Xshare:auto"));
+        flags.push(str_concat(prefix, "-Xlog:disable"));
+        return Shared { flags: flags, making: "", path: path, lock: -1 };
+    }
+    // One process writes the archive. Others run without it meanwhile.
+    let lock = sys.lock(str_concat(path, ".lock"), true, false);
+    if lock < 0 || sys.is_file(path) {
+        sys.unlock(lock);
+        return Shared { flags: flags, making: "", path: path, lock: -1 };
+    }
+    let making = str_concat(path, ".new");
+    sys.remove(making);
+    flags.push(cat(prefix, "-XX:ArchiveClassesAtExit=", making));
+    flags.push(str_concat(prefix, "-Xlog:disable"));
+    // Archives of tools that were replaced are of no use.
+    let names = sys.list(dir);
+    let mut k: usize = 0;
+    while k < names.len() {
+        if names[k].starts_with(start) && names[k].ends_with(".jsa") { sys.remove(sys.join(dir, names[k])); }
+        k += 1;
+    }
+    Shared { flags: flags, making: making, path: path, lock: lock }
+}
+
+fn shared(s: &Shared, ok: bool) {
+    if len(s.making) == 0 { return; }
+    if !ok || !sys.is_file(s.making) || !sys.rename(s.making, s.path) { sys.remove(s.making); }
+    sys.unlock(s.lock);
+}
+
+// `java` for a tool, as `apk.java` starts it, with the tool's class archive.
+fn tool(name: &str, cp: &str, entry: &str, s: &Shared) -> Vec<&str> {
+    let mut a = apk.command("java");
+    a.push("-XX:TieredStopAtLevel=1");
+    a.push("-Xmx512m");
+    apk.extend(&mut a, &s.flags);
+    a.push("-cp");
+    a.push(cp);
+    a.push(entry);
+    a
+}
+
 // Kotlin reads the Java sources, then javac reads the Kotlin classes. Stage 5
 // replaces these two launches with the warm compiler.
 fn compile(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
@@ -1369,9 +1442,11 @@ fn compile(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
         args(&mut a, &java);
         args(&mut a, &roots);
         if !sys.write(sys.join(tmp, "kotlin.args"), a.as_str()) { return "Cannot stage Kotlin arguments"; }
-        let mut kotlin = apk.java(sys.env("BS_KOTLIN_CP"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler");
+        let archive = share("kotlinc", sys.env("BS_KOTLIN_CP"), "");
+        let mut kotlin = tool("kotlinc", sys.env("BS_KOTLIN_CP"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", &archive);
         kotlin.push("@kotlin.args");
         let error = run(&kotlin, tmp, 900000);
+        shared(&archive, len(error) == 0);
         if len(error) > 0 { return error; }
         spent(log, "Kotlin", start);
     }
@@ -1405,8 +1480,11 @@ fn compile(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
         if !sys.write(sys.join(tmp, "javac.args"), a.as_str()) { return "Cannot stage Java arguments"; }
         let mut javac = apk.command("javac");
         javac.push("-J-XX:TieredStopAtLevel=1");
+        let archive = share("javac", "", "-J");
+        apk.extend(&mut javac, &archive.flags);
         javac.push("@javac.args");
         let error = run(&javac, tmp, 900000);
+        shared(&archive, len(error) == 0);
         if len(error) > 0 { return error; }
         spent(log, "Java", start);
     }
@@ -1495,7 +1573,8 @@ fn signature(tmp: &str, classes: &Vec<&str>, kt: &Vec<&str>) -> &str {
 }
 
 fn d8(tmp: &str, job: &Vec<&str>, inputs: &Vec<&str>, dir: &str) -> &str {
-    let mut a = apk.java(d8_jar(), "com.android.tools.r8.D8");
+    let archive = share("d8", d8_jar(), "");
+    let mut a = tool("d8", d8_jar(), "com.android.tools.r8.D8", &archive);
     a.push("--lib");
     a.push(apk.platform());
     a.push("--min-api");
@@ -1510,7 +1589,9 @@ fn d8(tmp: &str, job: &Vec<&str>, inputs: &Vec<&str>, dir: &str) -> &str {
     a.push("--output");
     a.push(sys.join(tmp, "dex"));
     apk.extend(&mut a, inputs);
-    run(&a, dir, 900000)
+    let error = run(&a, dir, 900000);
+    shared(&archive, len(error) == 0);
+    error
 }
 
 fn dex_zip(tmp: &str) -> &str {

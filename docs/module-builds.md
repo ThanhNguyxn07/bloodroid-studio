@@ -91,6 +91,18 @@ When a module fails to compile, nothing new starts, the nodes that are
 running finish and keep their results, and the build returns that module's
 compiler output. The last good APK stays in place.
 
+### Compiler start
+
+Every module starts its own kotlinc, javac and D8, and for a small module
+most of that time is the JVM loading the tool. The first run of each tool
+writes an archive of the classes it loaded (class data sharing) to
+`forge-graph/cds` in the Studio data directory. Later runs map the archive:
+a small Kotlin module compiles in about 0.9 s instead of 2 s and uses about
+60 MiB less memory. The archives take about 100 MiB of disk, are named by
+the JDK and the tool's JARs, and are written again when either changes. One
+process writes an archive; a module that compiles meanwhile runs without it.
+`BS_FORGE_CDS=0` turns this off. It needs JDK 13 or newer.
+
 ## Packaging
 
 Every module keeps its own compressed DEX archive. Packaging copies the
