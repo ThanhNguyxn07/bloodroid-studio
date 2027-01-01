@@ -94,14 +94,18 @@ compiler output. The last good APK stays in place.
 ### Compiler start
 
 Every module starts its own kotlinc, javac and D8, and for a small module
-most of that time is the JVM loading the tool. The first run of each tool
-writes an archive of the classes it loaded (class data sharing) to
-`forge-graph/cds` in the Studio data directory. Later runs map the archive:
-a small Kotlin module compiles in about 0.9 s instead of 2 s and uses about
-60 MiB less memory. The archives take about 100 MiB of disk, are named by
-the JDK and the tool's JARs, and are written again when either changes. One
-process writes an archive; a module that compiles meanwhile runs without it.
-`BS_FORGE_CDS=0` turns this off. It needs JDK 13 or newer.
+most of that time is the JVM loading the tool. Setup leaves an archive of
+each tool's classes (class data sharing) in `forge-graph/cds` in the Studio
+data directory, and module builds map it: a small Kotlin module compiles in
+about 0.9 s instead of 2 s and uses about 60 MiB less memory.
+
+Writing the archives takes about 8 s and up to 650 MiB, far more than a
+build, so a build never writes one. Setup does it when tools are installed
+or updated, through `builder forge-archive`, and skips it when under 2 GiB of
+memory is free. Without archives a build works the same, only slower. The
+archives take about 115 MiB of disk and are named by the JDK and the tool's
+JARs, so a changed tool is not mapped from an old archive.
+`BS_FORGE_ARCHIVE=0` turns this off. It needs JDK 13 or newer.
 
 ## Packaging
 

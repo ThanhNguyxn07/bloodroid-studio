@@ -140,4 +140,17 @@ test('modules build once, in parallel, and only again when their inputs or an AB
   assert.equal(tight.ok, true, tight.log)
   assert.match(tight.log, /6 of 6 nodes built/)
   assert.match(tight.log, /at most [12] at once \(\d+ cores, 800 MiB/)
+
+  // Builds never write class archives. Setup does, and builds then map them.
+  const cds = path.join(env.BS_DATA, 'forge-graph/cds')
+  assert.equal(fs.existsSync(cds), false)
+  execFileSync(path.join(bin, 'builder'), ['forge-archive'], {env})
+  assert.deepEqual(fs.readdirSync(cds).map(name => name.replace(/-.*/, '')).sort(), ['d8', 'javac', 'kotlinc'])
+  const stamps = () => fs.readdirSync(cds).map(name => name + fs.statSync(path.join(cds, name)).mtimeMs).join()
+  const before = stamps()
+  fs.appendFileSync(path.join(root, 'util/src/main/java/com/example/util/Words.kt'), '\n// mapped\n')
+  const mapped = build()
+  assert.equal(mapped.ok, true, mapped.log)
+  assert.match(mapped.log, /1 of 6 nodes built/)
+  assert.equal(stamps(), before)
 })

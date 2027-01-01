@@ -415,6 +415,12 @@ fn main() -> i32 {
         return 1;
     }
     if str_eq(args_get(1), "module") { return forge_graph.work(args_get(2)); }
+    // Setup prepares the compiler class archives. There is no request either.
+    if str_eq(args_get(1), "forge-archive") {
+        let error = forge_graph.archive();
+        println_str(error);
+        return if str_len(error) == 0 { 0 } else { 1 };
+    }
     let req = json.read();
     if !json.valid(req) { println_str(json.error("Invalid request")); return 0; }
     if str_eq(args_get(1), "create") { println_str(create(req)); }

@@ -325,31 +325,45 @@ fn gradle_path(a: &Android, java: &str) -> &str {
     gradle_dist()
 }
 
-fn environment(a: &Android, java: &str, cp: &str) -> &str {
+// Names and values in turn: what the router gives every build worker.
+fn variables(a: &Android, java: &str, cp: &str) -> Vec<&str> {
     let gradle = gradle_path(a,java);
     let sdk = if empty(gradle) { a.sdk } else { a.gradle_sdk };
     let mut path = sys.env("PATH");
-    let mut result = field("JAVA_HOME",java);
-    result = append(result,",",field("ANDROID_HOME",sdk));
-    result = append(result,",",field("ANDROID_SDK_ROOT",sdk));
-    result = append(result,",",field("BS_ANDROID_JAR",a.jar));
-    result = append(result,",",field("BS_ADB",a.adb));
-    result = append(result,",",field("BS_EMULATOR",a.emulator));
-    result = append(result,",",field("BS_GRADLE",gradle));
+    let mut list: Vec<&str> = Vec.new();
+    list.push("JAVA_HOME"); list.push(java);
+    list.push("ANDROID_HOME"); list.push(sdk);
+    list.push("ANDROID_SDK_ROOT"); list.push(sdk);
+    list.push("BS_ANDROID_JAR"); list.push(a.jar);
+    list.push("BS_ADB"); list.push(a.adb);
+    list.push("BS_EMULATOR"); list.push(a.emulator);
+    list.push("BS_GRADLE"); list.push(gradle);
     if !empty(cp) {
-        result = append(result,",",field("BS_KOTLIN_CP",cp));
-        result = append(result,",",field("BS_KOTLIN_STDLIB",kotlin_path(2)));
-        result = append(result,",",field("BS_R8",kotlin_path(8)));
+        list.push("BS_KOTLIN_CP"); list.push(cp);
+        list.push("BS_KOTLIN_STDLIB"); list.push(kotlin_path(2));
+        list.push("BS_R8"); list.push(kotlin_path(8));
     }
     if !empty(gradle) {
-        result = append(result,",",field("GRADLE_USER_HOME",data("gradle-home")));
+        list.push("GRADLE_USER_HOME"); list.push(data("gradle-home"));
         path = append(sys.parent(gradle),":",path);
     }
     if !empty(a.emulator) { path = append(sys.parent(a.emulator),":",path); }
     if !empty(a.adb) { path = append(sys.parent(a.adb),":",path); }
     if !empty(java) { path = append(sys.join(java,"bin"),":",path); }
     path = append(a.tools,":",path);
-    json.cat("{",append(result,",",field("PATH",path)),"}")
+    list.push("PATH"); list.push(path);
+    list
+}
+
+fn environment(a: &Android, java: &str, cp: &str) -> &str {
+    let list = variables(a,java,cp);
+    let mut result = "";
+    let mut i: usize = 0;
+    while i + 1 < list.len() {
+        result = append(result,",",field(list[i],list[i + 1]));
+        i += 2;
+    }
+    json.cat("{",result,"}")
 }
 
 fn requires_terms(component: &str, a: &Android) -> bool {
@@ -751,6 +765,30 @@ fn install(key: &str, reviewed: bool) -> bool {
     true
 }
 
+// A cold JVM spends about a second of every Kotlin build parsing compiler
+// classes. Setup leaves them in a class data archive that build helpers map.
+// Writing it takes about 600 MiB for a few seconds, so it happens here and
+// never in a build, and the builder skips it under 2 GiB of free memory.
+// Builds work the same without it, only slower.
+fn prepare_compiler() {
+    let a = android();
+    let java = jdk();
+    let cp = kotlin_classpath();
+    if empty(java) || empty(cp) || empty(a.jar) { return; }
+    let list = variables(&a,java,cp);
+    let mut i: usize = 0;
+    while i + 1 < list.len() {
+        if !empty(list[i + 1]) { sys.setenv(list[i],list[i + 1]); }
+        i += 2;
+    }
+    report("Preparing the Kotlin compiler for faster builds.");
+    let mut args: Vec<&str> = Vec.new();
+    args.push(binary("builder"));
+    args.push("forge-archive");
+    let r = sys.run_group(&args,data(""),"",180000,8192);
+    if r.code != 0 { report(str_concat("Skipped: ",if empty(r.out) { "the compiler could not be prepared." } else { r.out })); }
+}
+
 fn worker() -> i32 {
     let grant = session("tools.grant");
     let key = sys.read(session("tools.component"),32);
@@ -764,6 +802,7 @@ fn worker() -> i32 {
     else {
         if prepare_stage() {
             ok = install(key,reviewed);
+            if ok && !str_eq(key,"guest") && !str_eq(key,"adb") { prepare_compiler(); }
             clear_tree(stage(""));
         } else { report("The private staging folder is unavailable."); }
         sys.unlock(lock);

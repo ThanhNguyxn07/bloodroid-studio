@@ -193,13 +193,12 @@ fn cores() -> usize {
 // inside every memory limit that applies to this process, less a reserve for
 // the editor and the system. A machine with 8 GiB or less keeps the whole
 // build within 1.5 GiB.
-fn budget() -> usize {
-    let forced = number(sys.env("BS_FORGE_MEM_MB"));
-    if forced > 0 { return forced; }
+// Free and total memory in MiB, within the limits of the control groups.
+fn memory(total_wanted: bool) -> usize {
     let info = kernel("/proc/meminfo");
     let mut free = number(after(info, "MemAvailable:")) / 1024;
     let mut total = number(after(info, "MemTotal:")) / 1024;
-    if free == 0 || total == 0 { return 1536; }
+    if free == 0 || total == 0 { return 0; }
     let groups = kernel("/proc/self/cgroup");
     let mut group = after(groups, "0::");
     while len(group) > 1 && group.starts_with("/") && !group.contains("..") {
@@ -214,6 +213,15 @@ fn budget() -> usize {
         }
         group = sys.parent(group);
     }
+    if total_wanted { total } else { free }
+}
+
+fn budget() -> usize {
+    let forced = number(sys.env("BS_FORGE_MEM_MB"));
+    if forced > 0 { return forced; }
+    let free = memory(false);
+    let total = memory(true);
+    if free == 0 || total == 0 { return 1536; }
     let mut share = if free > 1024 { free - 512 } else { free / 2 };
     if total <= 8192 && share > 1536 { share = 1536; }
     share
@@ -1344,18 +1352,15 @@ fn spent(log: &mut String, label: &str, start: i64) {
 
 // Class data sharing for the compiler JVMs. Each module starts its own
 // kotlinc, javac and D8, and most of a small module's time is the JVM
-// loading the tool. The first run of a tool writes an archive of its loaded
-// classes; later runs map it, which starts faster and uses less memory.
-struct Shared { flags: Vec<&str>, making: &str, path: &str, lock: i32 }
-
-fn share(tool: &str, cp: &str, prefix: &str) -> Shared {
-    let mut flags: Vec<&str> = Vec.new();
+// loading the tool. Setup leaves an archive of each tool's classes, which
+// these starts map: faster, and with less memory. Writing an archive takes
+// far more memory than a build, so a build never writes one. Without an
+// archive the tools run the same, only slower.
+fn archive_path(tool: &str, cp: &str) -> &str {
     let data = sys.env("BS_DATA");
-    if str_eq(sys.env("BS_FORGE_CDS"), "0") || jdk() < 13 || !data.starts_with("/") {
-        return Shared { flags: flags, making: "", path: "", lock: -1 };
-    }
+    if str_eq(sys.env("BS_FORGE_ARCHIVE"), "0") || jdk() < 13 || !data.starts_with("/") { return ""; }
     let dir = sys.join(sys.join(data, "forge-graph"), "cds");
-    if sys.is_link(dir) || !sys.mkdirs(dir) { return Shared { flags: flags, making: "", path: "", lock: -1 }; }
+    if sys.is_link(dir) { return ""; }
     let mut ident = String.new();
     ident.push_str(forge_helper.stat_id(sys.real(sys.which("java"))));
     let parts = split(cp, ":");
@@ -1367,48 +1372,118 @@ fn share(tool: &str, cp: &str, prefix: &str) -> Shared {
     }
     let mut b = mem.new(64);
     mem.hash(&mut b, mem.ptr(ident.as_str()), len(ident.as_str()));
-    let start = str_concat(tool, "-");
-    let name = cat(start, mem.keep(b.p, b.len), ".jsa");
+    let name = cat(cat(tool, "-", mem.keep(b.p, b.len)), ".jsa", "");
     mem.release(&mut b);
-    let path = sys.join(dir, name);
-    if sys.is_file(path) {
+    sys.join(dir, name)
+}
+
+// JVM flags that map the tool's archive, when Setup has left one.
+fn share(tool: &str, cp: &str, prefix: &str) -> Vec<&str> {
+    let mut flags: Vec<&str> = Vec.new();
+    let path = archive_path(tool, cp);
+    if len(path) > 0 && sys.is_file(path) {
         flags.push(cat(prefix, "-XX:SharedArchiveFile=", path));
         flags.push(str_concat(prefix, "-Xshare:auto"));
         flags.push(str_concat(prefix, "-Xlog:disable"));
-        return Shared { flags: flags, making: "", path: path, lock: -1 };
     }
-    // One process writes the archive. Others run without it meanwhile.
-    let lock = sys.lock(str_concat(path, ".lock"), true, false);
-    if lock < 0 || sys.is_file(path) {
-        sys.unlock(lock);
-        return Shared { flags: flags, making: "", path: path, lock: -1 };
-    }
-    let making = str_concat(path, ".new");
-    sys.remove(making);
-    flags.push(cat(prefix, "-XX:ArchiveClassesAtExit=", making));
-    flags.push(str_concat(prefix, "-Xlog:disable"));
+    flags
+}
+
+// JVM flags that write the tool's archive as the JVM exits, and the file.
+fn train(tool: &str, cp: &str, prefix: &str, fresh: &mut Vec<&str>) -> Vec<&str> {
+    let mut flags: Vec<&str> = Vec.new();
+    let path = archive_path(tool, cp);
+    if len(path) == 0 || sys.is_file(path) || !sys.mkdirs(sys.parent(path)) { return flags; }
     // Archives of tools that were replaced are of no use.
-    let names = sys.list(dir);
+    let names = sys.list(sys.parent(path));
+    let start = str_concat(tool, "-");
     let mut k: usize = 0;
     while k < names.len() {
-        if names[k].starts_with(start) && names[k].ends_with(".jsa") { sys.remove(sys.join(dir, names[k])); }
+        if names[k].starts_with(start) { sys.remove(sys.join(sys.parent(path), names[k])); }
         k += 1;
     }
-    Shared { flags: flags, making: making, path: path, lock: lock }
+    flags.push(cat(prefix, "-XX:ArchiveClassesAtExit=", str_concat(path, ".new")));
+    flags.push(str_concat(prefix, "-Xlog:disable"));
+    fresh.push(path);
+    flags
 }
 
-fn shared(s: &Shared, ok: bool) {
-    if len(s.making) == 0 { return; }
-    if !ok || !sys.is_file(s.making) || !sys.rename(s.making, s.path) { sys.remove(s.making); }
-    sys.unlock(s.lock);
+// Setup calls this through `builder forge-archive` when tools are installed
+// or updated. It compiles a small project with each tool once and keeps the
+// class archives. That takes about 550 MiB for a few seconds, so it is
+// skipped when under 2 GiB of memory is free.
+pub fn archive() -> &str {
+    if str_eq(sys.env("BS_FORGE_ARCHIVE"), "0") { return "Class archives are turned off"; }
+    if jdk() < 13 { return "Class archives need JDK 13 or newer"; }
+    if memory(false) < 2048 { return "Under 2 GiB of memory is free"; }
+    let data = sys.env("BS_DATA");
+    let kotlin_cp = sys.env("BS_KOTLIN_CP");
+    let boot = apk.platform();
+    if !data.starts_with("/") || len(d8_jar()) == 0 || !sys.is_file(boot) { return "Build tools are incomplete"; }
+    let base = sys.join(data, "forge-graph");
+    if sys.is_link(base) || !sys.mkdirs(base) { return "Cannot stage the training project"; }
+    let lock = sys.lock(sys.join(base, "cds.lock"), true, false);
+    if lock < 0 { return "Class archives are being written already"; }
+    let dir = apk.temp(base);
+    let mut error = "";
+    if len(dir) == 0 || !sys.mkdirs(sys.join(dir, "train")) || !sys.mkdirs(sys.join(dir, "classes")) || !sys.mkdirs(sys.join(dir, "dex")) ||
+       !sys.write(sys.join(dir, "train/Train.kt"), "package train\n\nimport android.app.Activity\nimport android.os.Bundle\nimport android.widget.TextView\n\ninterface Shape { val area: Double }\ndata class Box(val w: Double, val h: Double) : Shape { override val area get() = w * h }\nsealed class State { object Idle : State(); data class Running(val left: Int) : State() }\nenum class Mode(val label: String) { FOCUS(\"Focus\"), REST(\"Rest\") }\nfun <T : Comparable<T>> largest(items: List<T>): T? = items.maxOrNull()\nfun describe(state: State): String = when (state) { is State.Idle -> \"idle\"; is State.Running -> \"${state.left} s\" }\nclass Main : Activity() {\n    private val boxes by lazy { (1..3).map { Box(it.toDouble(), 2.0) }.filter { it.area > 2 }.sortedBy { it.area } }\n    override fun onCreate(saved: Bundle?) {\n        super.onCreate(saved)\n        val label = TextView(this)\n        label.text = Util.pad(largest(listOf(1, 2, 3)) ?: 0) + describe(State.Running(boxes.size)) + Mode.FOCUS.label\n        setContentView(label)\n    }\n}\n") ||
+       !sys.write(sys.join(dir, "train/Util.java"), "package train;\n\npublic final class Util {\n    public static String pad(int n) { return String.format(\"%03d \", n); }\n}\n") {
+        error = "Cannot stage the training project";
+    }
+    let mut fresh: Vec<&str> = Vec.new();
+    if len(error) == 0 && len(kotlin_cp) > 0 && sys.is_file(sys.env("BS_KOTLIN_STDLIB")) {
+        let flags = train("kotlinc", kotlin_cp, "", &mut fresh);
+        if flags.len() > 0 {
+            let mut a = tool(kotlin_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", &flags);
+            a.push("-no-stdlib"); a.push("-no-reflect"); a.push("-no-jdk");
+            a.push("-cp"); a.push(cat(boot, ":", sys.env("BS_KOTLIN_STDLIB")));
+            a.push("-d"); a.push("classes");
+            a.push("train/Train.kt"); a.push("train/Util.java");
+            error = run(&a, dir, 180000);
+        }
+    }
+    if len(error) == 0 {
+        let flags = train("javac", "", "-J", &mut fresh);
+        if flags.len() > 0 {
+            let mut a = apk.command("javac");
+            a.push("-J-XX:TieredStopAtLevel=1");
+            apk.extend(&mut a, &flags);
+            a.push("-cp"); a.push(boot);
+            a.push("-d"); a.push("classes");
+            a.push("train/Util.java");
+            error = run(&a, dir, 180000);
+        }
+    }
+    if len(error) == 0 {
+        let flags = train("d8", d8_jar(), "", &mut fresh);
+        if flags.len() > 0 {
+            let mut a = tool(d8_jar(), "com.android.tools.r8.D8", &flags);
+            a.push("--lib"); a.push(boot);
+            a.push("--min-api"); a.push("24");
+            a.push("--output"); a.push("dex");
+            a.push("classes/train/Util.class");
+            error = run(&a, dir, 180000);
+        }
+    }
+    // An archive is kept only when every step before it worked.
+    let mut i: usize = 0;
+    while i < fresh.len() {
+        let made = str_concat(fresh[i], ".new");
+        if len(error) > 0 || !sys.is_file(made) || !sys.rename(made, fresh[i]) { sys.remove(made); }
+        i += 1;
+    }
+    if len(dir) > 0 { apk.cleanup(dir); }
+    sys.unlock(lock);
+    error
 }
 
-// `java` for a tool, as `apk.java` starts it, with the tool's class archive.
-fn tool(name: &str, cp: &str, entry: &str, s: &Shared) -> Vec<&str> {
+// `java` for a tool, as `apk.java` starts it, with extra JVM flags.
+fn tool(cp: &str, entry: &str, flags: &Vec<&str>) -> Vec<&str> {
     let mut a = apk.command("java");
     a.push("-XX:TieredStopAtLevel=1");
     a.push("-Xmx512m");
-    apk.extend(&mut a, &s.flags);
+    apk.extend(&mut a, flags);
     a.push("-cp");
     a.push(cp);
     a.push(entry);
@@ -1442,11 +1517,9 @@ fn compile(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
         args(&mut a, &java);
         args(&mut a, &roots);
         if !sys.write(sys.join(tmp, "kotlin.args"), a.as_str()) { return "Cannot stage Kotlin arguments"; }
-        let archive = share("kotlinc", sys.env("BS_KOTLIN_CP"), "");
-        let mut kotlin = tool("kotlinc", sys.env("BS_KOTLIN_CP"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", &archive);
+        let mut kotlin = tool(sys.env("BS_KOTLIN_CP"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", &share("kotlinc", sys.env("BS_KOTLIN_CP"), ""));
         kotlin.push("@kotlin.args");
         let error = run(&kotlin, tmp, 900000);
-        shared(&archive, len(error) == 0);
         if len(error) > 0 { return error; }
         spent(log, "Kotlin", start);
     }
@@ -1480,11 +1553,9 @@ fn compile(tmp: &str, job: &Vec<&str>, log: &mut String) -> &str {
         if !sys.write(sys.join(tmp, "javac.args"), a.as_str()) { return "Cannot stage Java arguments"; }
         let mut javac = apk.command("javac");
         javac.push("-J-XX:TieredStopAtLevel=1");
-        let archive = share("javac", "", "-J");
-        apk.extend(&mut javac, &archive.flags);
+        apk.extend(&mut javac, &share("javac", "", "-J"));
         javac.push("@javac.args");
         let error = run(&javac, tmp, 900000);
-        shared(&archive, len(error) == 0);
         if len(error) > 0 { return error; }
         spent(log, "Java", start);
     }
@@ -1573,8 +1644,7 @@ fn signature(tmp: &str, classes: &Vec<&str>, kt: &Vec<&str>) -> &str {
 }
 
 fn d8(tmp: &str, job: &Vec<&str>, inputs: &Vec<&str>, dir: &str) -> &str {
-    let archive = share("d8", d8_jar(), "");
-    let mut a = tool("d8", d8_jar(), "com.android.tools.r8.D8", &archive);
+    let mut a = tool(d8_jar(), "com.android.tools.r8.D8", &share("d8", d8_jar(), ""));
     a.push("--lib");
     a.push(apk.platform());
     a.push("--min-api");
@@ -1589,9 +1659,7 @@ fn d8(tmp: &str, job: &Vec<&str>, inputs: &Vec<&str>, dir: &str) -> &str {
     a.push("--output");
     a.push(sys.join(tmp, "dex"));
     apk.extend(&mut a, inputs);
-    let error = run(&a, dir, 900000);
-    shared(&archive, len(error) == 0);
-    error
+    run(&a, dir, 900000)
 }
 
 fn dex_zip(tmp: &str) -> &str {
