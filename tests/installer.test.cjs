@@ -36,10 +36,17 @@ test('Ubuntu package installs the desktop app, compiler tools and guest executab
   prepare(root, path.join(root, 'runtime'), target, root)
   const control = fs.readFileSync(path.join(target, 'DEBIAN/control'), 'utf8')
   assert.match(control, /^Architecture: amd64$/m)
-  const deps = control.split('Depends: ')[1].split('\n')[0].split(', ')
-  for (const dep of ['android-sdk-platform-23', 'dalvik-exchange',
-    'openjdk-17-jdk-headless', 'openjdk-17-jre', 'android-sdk-build-tools', 'adb', 'qemu-system-x86',
+  const field = name => control.split(`\n${name}: `)[1].split('\n')[0].split(', ')
+  const deps = field('Depends')
+  for (const dep of ['android-sdk-build-tools', 'adb', 'qemu-system-x86',
     'e2fsprogs', 'curl', 'unzip', 'ca-certificates']) assert.ok(deps.includes(dep), dep)
+  // Debian 12 has no t64 library names and Debian 13 has no OpenJDK 17.
+  for (const dep of ['openjdk-17-jdk-headless | default-jdk-headless', 'openjdk-17-jre | default-jre',
+    'libgtk-3-0t64 | libgtk-3-0', 'libasound2t64 | libasound2', 'libcups2t64 | libcups2',
+    'libatspi2.0-0t64 | libatspi2.0-0']) assert.ok(deps.includes(dep), dep)
+  for (const dep of deps) assert.ok(!/t64$/.test(dep), dep)
+  // These exist only in Ubuntu, so they must not block installation on Debian.
+  assert.deepEqual(field('Recommends'), ['android-sdk-platform-23', 'dalvik-exchange'])
 
   assert.ok(fs.existsSync(path.join(app, 'resources/Notices/Blood-MIT')))
   assert.ok(fs.existsSync(path.join(app, 'locales/en-US.pak')))
