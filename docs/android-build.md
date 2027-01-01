@@ -65,7 +65,7 @@ flavor-specific tasks or renamed APK outputs require their own Gradle workflow.
 
 Signing and signature verification run in a small helper JVM that uses the
 same `apksig` library as `apksigner` and produces the same bytes. The first
-build of a session starts it. It stops after two minutes without work and
+signing starts it, and a build that compiles code stops it until signing. It stops after two minutes without work and
 when the Studio window closes. While the helper is starting, or when it is
 unavailable, the worker runs `apksigner` itself. Set `BS_FORGE_HELPER=0` to
 always use the command-line tools. Without `aapt2`, or with
