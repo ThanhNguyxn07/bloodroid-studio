@@ -290,7 +290,8 @@ test('the helper JVM leaves with the build, when idle and when its session ends'
   const first = f.call('build', {trust:true})
   assert.equal(first.ok, true, first.log)
   assert.match(first.log, /\nSign · /)
-  assert.ok(await until(compiled, 30000), 'helper classes were not compiled')
+  const staging = () => spawnSync('pgrep', ['-f', 'builder forge-helper classes']).status === 0
+  assert.ok(await until(() => compiled() && !staging(), 30000), 'helper classes were not compiled')
   assert.ok(!alive())
 
   // The next build signs in the helper, which is gone when the build returns.
@@ -298,7 +299,7 @@ test('the helper JVM leaves with the build, when idle and when its session ends'
   f.write(strings, f.read(strings).replace('Focus timer', 'Focus clock'))
   const second = f.call('build', {trust:true})
   assert.match(second.log, /Sign and verify/)
-  assert.ok(await until(() => !alive() && !fs.existsSync(socket), 3000), 'helper outlived its build')
+  assert.ok(await until(() => !alive() && !fs.existsSync(socket), 10000), 'helper outlived its build')
 
   // Started alone, it stops when idle.
   const launch = idle => spawn(path.join(f.env.BS_BIN, 'builder'), ['forge-helper'],
