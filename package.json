@@ -3,6 +3,7 @@
   "productName": "Bloodroid Studio",
   "version": "0.2.0",
   "private": true,
+  "license": "Apache-2.0",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
