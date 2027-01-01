@@ -7,9 +7,10 @@ touches and for one JVM start, not for three JVM starts and a whole-program
 compile, and nothing stays in memory between builds.
 
 On the generated Kotlin app, a code edit rebuilds the signed APK in about
-3.9 s, where it took about 5.4 s, and peaks at about 243 MiB, where the
+4.1 s, where it took about 5.7 s, and peaks at about 245 MiB, where the
 command-line compiler peaked at about 265 MiB. On two cores it is about
-4.1 s against 5.9 s.
+4.2 s against 5.9 s. Without the class archive that Setup prepares (see
+[Memory](#memory)) it is about 4.9 s at about 236 MiB.
 
 ## Keeping the compiler warm
 
@@ -89,7 +90,7 @@ classes to a class data archive (`helper.jsa`, about 105 MB on disk, beside
 the helper classes), and the helper of each Kotlin build maps it.
 
 - A build never writes the archive. Without one it compiles the same way,
-  about a second slower, at no more memory.
+  about 0.8 s slower, at no more memory.
 - Writing takes about 11 s and 660 MiB. Setup skips it when less than 2 GiB
   of memory is free, and writes it the next time it installs something. It
   still compiles the helper itself, which needs about 140 MiB, so that the
