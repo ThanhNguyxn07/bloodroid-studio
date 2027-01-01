@@ -11,6 +11,12 @@ mod gradle_syntax;
 mod gradle_toml;
 mod gradle_model;
 mod project_model;
+mod mem;
+mod forge_helper;
+mod forge_zip;
+mod forge_manifest;
+mod forge_res;
+mod forge_pack;
 
 fn create_file(path: &str, text: &str) -> bool {
     sys.mkdirs(sys.parent(path)) && sys.create(path, text)
@@ -172,6 +178,8 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
     else if str_eq(state.all, json.get(state.record,"inputs")) {
         log.push_str("Previous APK missing or changed. Rebuilding.\n");
     } else { log.push_str("Build inputs changed. Checking reusable stages.\n"); }
+    // The signer loads in the helper JVM while the stages below run.
+    forge_pack.prepare();
     let resources = sys.now_ms();
     let resource_error = build_cache.resources(&state, src, work, id, log);
     apk.timing(log, "Resources", resources);
@@ -199,12 +207,20 @@ fn direct(suffix: &str, src: &str, work: &str, id: &str, output: &str, libs: &mu
         apk.timing(log, "DEX", dex);
         if str_len(dex_error) > 0 { return apk.fail(dex_error); }
     }
+    if !sys.is_file(sys.join(work,"dex.zip")) {
+        let zip = sys.now_ms();
+        let zip_error = forge_pack.dex_zip(work);
+        apk.timing(log, "Compress DEX", zip);
+        if str_len(zip_error) > 0 { return apk.fail(zip_error); }
+    }
     let stages = build_cache.capture(&state,key,work,&generated);
-    let pack_error = apk.pack(work, log);
-    if str_len(pack_error) > 0 { return apk.fail(pack_error); }
+    let packed = forge_pack.pack(work, log);
+    if str_len(packed.error) > 0 { return apk.fail(packed.error); }
     let staged = sys.join(work,"signed.apk");
     let verify = sys.now_ms();
-    let result = apk.verify(staged, "Direct Android build. Signed and verified debug APK.");
+    let note = "Direct Android build. Signed and verified debug APK.";
+    let result = if str_len(packed.attested) == 64 { apk.attested(staged, note, packed.attested) }
+        else { apk.verify(staged, note) };
     apk.timing(log, "Verify", verify);
     if !json.boolval(result,"ok") { return result; }
     let publish = sys.now_ms();
@@ -342,11 +358,53 @@ fn build(req: &str) -> &str {
     apk.success(log,output,json.get(result,"package"),json.get(result,"activity"),json.get(result,"sha256"))
 }
 
+// Resources, merged manifest and generated sources for a complete model of
+// one app variant. See docs/android-resources.md for the model.
+fn resources(req: &str) -> &str {
+    if !json.boolval(req, "trust") { return apk.fail("Build requires project trust"); }
+    let root = sys.env("BS_PROJECT");
+    if !root.starts_with("/") || !sys.is_dir(root) { return apk.fail("Open an Android project first"); }
+    let model = json.field(req, "model");
+    let out = json.get(req, "out");
+    if !json.is_object(model) || !out.starts_with("/") || !scaffold.printable(out) {
+        return apk.fail("Expected a resource model and an absolute output directory");
+    }
+    let mut log = String.new();
+    let error = forge_res.model(model, out, &mut log);
+    if str_len(error) > 0 { return apk.fail(str_concat(log.as_str(), error)); }
+    json.cat("{\"ok\":true,\"log\":", json.quote(log.as_str()), json.cat(",\"out\":", json.quote(out), "}"))
+}
+
+// Joins archives the way packaging does. Used by tests and benchmarks.
+fn join(req: &str) -> &str {
+    let list = json.field(req, "inputs");
+    let output = json.get(req, "output");
+    let mut inputs: Vec<&str> = Vec.new();
+    let mut i: usize = 0;
+    loop {
+        let item = json.at(list, i);
+        if str_len(item) == 0 { break; }
+        inputs.push(json.unquote(item));
+        i += 1;
+    }
+    if !output.starts_with("/") || inputs.len() == 0 { return apk.fail("Expected inputs and an absolute output"); }
+    let error = forge_zip.join(&inputs, output);
+    if str_len(error) > 0 { return apk.fail(error); }
+    "{\"ok\":true}"
+}
+
 fn main() -> i32 {
+    // The detached helper launcher has no request on stdin.
+    if str_eq(args_get(1), "forge-helper") {
+        println_str(forge_helper.launch());
+        return 1;
+    }
     let req = json.read();
     if !json.valid(req) { println_str(json.error("Invalid request")); return 0; }
     if str_eq(args_get(1), "create") { println_str(create(req)); }
     else if str_eq(args_get(1), "build") { println_str(build(req)); }
+    else if str_eq(args_get(1), "resources") { println_str(resources(req)); }
+    else if str_eq(args_get(1), "join") { println_str(join(req)); }
     else { println_str(json.error("Unknown builder operation")); }
     0
 }

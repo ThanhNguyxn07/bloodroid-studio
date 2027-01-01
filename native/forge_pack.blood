@@ -1,0 +1,79 @@
+// Packaging for an aapt2 build. The resource package stays as linked. DEX
+// entries are compressed once into dex.zip and reused until the code changes.
+// The two archives are joined and aligned natively, then signed and verified
+// by the helper JVM. Each step falls back to the SDK command it replaces.
+fn key_lines(op: &str) -> Vec<&str> {
+    let mut lines = apk.command(op);
+    lines.push(str_concat("ks=", apk.key_path()));
+    lines.push("alias=androiddebugkey");
+    lines.push("pass=android");
+    lines
+}
+
+// Start the helper and load its signer while resources and code compile.
+pub fn prepare() {
+    if str_len(forge_helper.signer_jar()) == 0 { return; }
+    let id = forge_helper.id();
+    let lines = key_lines("warm");
+    if forge_helper.post(&lines, id) { return; }
+    forge_helper.start();
+}
+
+pub fn dex_zip(work: &str) -> &str {
+    let mut add = apk.command(apk.tool("aapt"));
+    add.push("add"); add.push("dex.zip"); add.push("classes.dex");
+    let mut i = 2;
+    loop {
+        let extra = json.cat("classes", int_to_string(i), ".dex");
+        if !sys.is_file(sys.join(work, extra)) { break; }
+        add.push(extra);
+        i += 1;
+    }
+    apk.step(&add, work)
+}
+
+// Returns "" and the digest the helper verified in `attested`, or an error.
+// An empty digest means the command-line signer ran and nothing is attested.
+pub struct Packed {
+    pub error: &str,
+    pub attested: &str,
+}
+
+pub fn pack(work: &str, log: &mut String) -> Packed {
+    let start = sys.now_ms();
+    let archive = sys.join(work, "dex.zip");
+    if !sys.is_file(archive) { return Packed { error:apk.pack(work, log), attested:"" }; }
+    let mut inputs = apk.command(sys.join(work, "unsigned.apk"));
+    inputs.push(archive);
+    let aligned = sys.join(work, "aligned.apk");
+    let joined = forge_zip.join(&inputs, aligned);
+    if str_len(joined) > 0 {
+        // Unusual archives take the SDK tools.
+        sys.remove(aligned);
+        log.push_str(json.cat("Native packaging skipped. ", joined, "\n"));
+        return Packed { error:apk.pack(work, log), attested:"" };
+    }
+    apk.timing(log, "Package and align", start);
+    let signing = sys.now_ms();
+    let mut lines = key_lines("sign");
+    lines.push(str_concat("in=", aligned));
+    lines.push(str_concat("out=", sys.join(work, "signed.apk")));
+    let id = forge_helper.id();
+    // A helper started for this build may still be opening its socket. That
+    // is quicker to wait for than two more JVM starts.
+    let end = signing + 1500;
+    let mut reply = forge_helper.request(&lines, id, 120000);
+    while reply.state == 2 && sys.now_ms() < end && forge_helper.compiled(id) {
+        forge_helper.pause(10);
+        reply = forge_helper.request(&lines, id, 120000);
+    }
+    if reply.state == 0 && reply.text.starts_with("sha256=") && str_len(reply.text) >= 71 {
+        apk.timing(log, "Sign and verify", signing);
+        return Packed { error:"", attested:sys.slice(reply.text, 7, 71) };
+    }
+    if reply.state == 1 { log.push_str(json.cat("Helper could not sign. ", scaffold.trim(reply.text), "\n")); }
+    sys.remove(sys.join(work, "signed.apk"));
+    let signed = apk.sign(work);
+    apk.timing(log, "Sign", signing);
+    Packed { error:signed, attested:"" }
+}
