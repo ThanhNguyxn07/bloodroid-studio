@@ -1,0 +1,202 @@
+# Module builds: apps with library modules, without Gradle
+
+Studio builds an app that has library modules itself when the [project
+model](project-model.md) describes all of it. Gradle does not run. The build
+log starts with `Module graph of N modules from the project model`.
+
+Each module is one node of a graph. Sources, the generated `R` class and the
+compile classpath go in. Classes, an ABI signature and one DEX archive come
+out. Two more nodes hold the `R` classes of modules and libraries, and all
+external libraries.
+
+## What it builds
+
+- One `com.android.application` module and the `com.android.library`,
+  Kotlin JVM and Java library modules it reaches through `project(...)`
+  dependencies. The app is `:app`, or the only application module.
+- Java and Kotlin sources in `src/main/java`, `src/main/kotlin` and the
+  `debug` source set, resources, manifests and assets of every module.
+- Maven dependencies of every module, including Android libraries, through
+  the [native resolver](dependencies.md). Resources and manifests go through
+  [aapt2 and the manifest merger](android-resources.md).
+- The debug variant, a minimum SDK of 21 or higher, and the Java level the
+  build files ask for.
+
+Anything else uses Gradle, and the Gradle log starts with the reason, for
+example `:feature: product flavors need Gradle`. The reasons are product
+flavors, custom source sets, Compose, view binding, data binding, AIDL,
+annotation processors (kapt, KSP), core library desugaring, native
+libraries, file dependencies, a Java level above Studio's JDK, plugins the
+graph does not know, and a project model that still needs its one-time
+import. A generated single app keeps the direct build described in [Android
+debug builds](android-build.md), and a single app with custom scripts keeps
+its Gradle wrapper. Set `BS_FORGE_GRAPH=0` to always use Gradle for projects
+with modules.
+
+## What runs again
+
+A node runs when its key changes. The key is text, not a hash of everything:
+
+| Node | Key |
+| --- | --- |
+| Module | SHA-256 of each source file, the compile classpath, the Java level, the tools, the names in the `R` classes it can see, and the **ABI signature** of each module it compiles against |
+| App | The same, and the resource IDs, because the app's `R` fields are constants |
+| R classes | The generated `R` sources of modules and libraries |
+| Libraries | The runtime classpath and the per-library DEX archives |
+
+The ABI signature of a module is a SHA-256 over what a dependent can observe
+in its classes: public and protected classes and members with their generic
+signatures and Kotlin metadata (the [signature index](dependencies.md)),
+compile-time constants, declared exceptions, package-visible members, and
+every byte of a class from a Kotlin file that declares `inline` functions.
+Method bodies are not part of it.
+
+So an edit inside a method body compiles one module. The modules above it
+find the same signature in their key and are not compiled: the log says
+`:feature · not recompiled. The ABI of its dependencies is unchanged.` A
+changed signature compiles the modules that can see it, and stops again at
+the first one whose own signature stays the same.
+
+`api` and `implementation` decide what a module can see. A module compiles
+against its direct project dependencies and against what those export with
+`api`. An `implementation` dependency of a dependency is not on its
+classpath, so a change there never compiles it.
+
+Library modules compile against `R` fields that are not constants, as in
+Gradle. Their classes hold no resource ID, so a changed ID compiles only the
+small `R` node and the app. A changed string value compiles nothing.
+
+## Parallel work and memory
+
+Nodes run in dependency order. Each runs in its own short-lived worker
+process (`builder module`), which starts the Kotlin compiler, `javac` and D8
+one after the other. The scheduler starts another node only when both hold:
+
+- fewer nodes run than this process has cores (`taskset` and container
+  limits count), and
+- the jobs fit in the memory for jobs. A Kotlin module counts as 768 MiB,
+  a Java module or the `R` classes as 384 MiB, the libraries as 640 MiB.
+
+The memory for jobs is what the system reports as available, inside every
+cgroup limit that applies, less 512 MiB for the editor and the system. On a
+machine with 8 GiB or less it is at most 1536 MiB, so two Kotlin modules
+never compile at once there. One node always runs. The log reports what was
+used: `at most 2 at once (2 cores, 1536 MiB for jobs)`.
+
+`BS_FORGE_JOBS` sets the number of cores and `BS_FORGE_MEM_MB` the memory
+for jobs. No process stays after the build except the [build
+helper](build-helper.md), which signs the APK and exits when idle.
+
+When a module fails to compile, nothing new starts, the nodes that are
+running finish and keep their results, and the build returns that module's
+compiler output. The last good APK stays in place.
+
+### Compiler start
+
+Every module starts its own kotlinc, javac and D8, and for a small module
+most of that time is the JVM loading the tool. Setup leaves an archive of
+each tool's classes (class data sharing) in `forge-graph/cds` in the Studio
+data directory, and module builds map it: a small Kotlin module compiles in
+about 0.9 s instead of 2 s and uses about 60 MiB less memory.
+
+Writing the archives takes about 8 s and up to 650 MiB, far more than a
+build, so a build never writes one. Setup does it when tools are installed
+or updated, through `builder forge-archive`, and skips it when under 2 GiB of
+memory is free. Without archives a build works the same, only slower. The
+archives take about 115 MiB of disk and are named by the JDK and the tool's
+JARs, so a changed tool is not mapped from an old archive.
+`BS_FORGE_ARCHIVE=0` turns this off. It needs JDK 13 or newer.
+
+## Packaging
+
+Every module keeps its own compressed DEX archive. Packaging copies the
+entries of those archives into the APK as `classes.dex`, `classes2.dex` and
+so on: the app first, then modules, the `R` classes and the libraries. There
+is no merge step, so an edit in one module rewrites only that module's DEX.
+The libraries are merged into one archive once, from the per-library DEX
+files the resolver keeps, until a dependency changes.
+
+Files that Gradle packages as Java resources are included:
+`kotlin_builtins`, version markers and `META-INF/services`, whose
+entries are joined. Kotlin module files are left out, as in Gradle. Assets come from the app, then modules, then libraries,
+and the first copy of a path wins.
+
+## State
+
+Everything is kept in `$BS_DATA/forge-graph/<project>`: the resolver's
+answer per module, linked resources, and per module its classes, ABI
+signature, key and DEX archive. Remove the directory to build from scratch.
+An unchanged project returns the existing APK after comparing one digest of
+every input (`APK cache hit`).
+
+## Checks
+
+```sh
+node --test tests/forge-graph.test.cjs
+BS_GRAPH_APK=1 node --test tests/forge-graph.test.cjs     # builds a real APK
+node perf/forge/graph.cjs /path/to/scratch 3
+node perf/forge/apk-compare.cjs OUR.apk GRADLE.apk
+```
+
+`graph.cjs` times a clean build, an unchanged build, a string edit, a body
+edit in a leaf module, an edit in the app and an ABI change in a leaf module,
+with the peak memory of the whole process tree. `apk-compare.cjs` compares
+packaged files, classes, the merged manifest and the resource table with a
+Gradle build of the same sources.
+
+## Measured
+
+A shared 4-core VM, JDK 17, Kotlin 2.1.21, every run under `MemoryMax=4G`,
+the low-end runs also pinned to 2 cores. Medians of 3 rounds. Peak memory is
+the resident memory of the builder and everything it started, summed; pages
+of a class archive that two compilers map at once are counted twice.
+
+Four modules (app and a Kotlin library in Kotlin, one Kotlin JVM library, one
+Java Android library; 6 graph nodes):
+
+| Build | 2 cores | 2 cores, no archives | 4 cores | Gradle 8.9, warm daemon, 2 cores |
+| --- | --- | --- | --- | --- |
+| Clean | 6.9 s, 430 MiB | 11.1 s, 359 MiB | 5.3 s, 392 MiB | 3.2 to 4.4 s |
+| Unchanged | 10 ms | 10 ms | 10 ms | 1.1 to 1.6 s |
+| String edit | 218 ms, 62 MiB | 216 ms, 61 MiB | 209 ms, 63 MiB | not measured |
+| Body edit in a leaf module | 1.05 s, 95 MiB | 1.4 s, 111 MiB | 1.0 s, 98 MiB | 1.3 to 1.7 s |
+| Body edit in the app | 2.5 s, 264 MiB | 4.1 s, 268 MiB | 2.3 s, 252 MiB | 1.7 to 2.0 s |
+| ABI change in a leaf module | 5.0 s, 266 MiB | 9.4 s, 271 MiB | 4.5 s, 253 MiB | 2.5 to 2.7 s |
+
+The Gradle daemon and its Kotlin daemon held 1.1 to 1.9 GiB between those
+builds, and the first build that starts them took 27 s; a Gradle build
+without a daemon took 46 s. The module graph keeps nothing in memory between
+builds apart from the build helper (about 50 MiB, for two minutes). A warm
+Gradle daemon still compiles faster, because every module here starts its
+compilers cold.
+
+An app over 24 Kotlin Android libraries of 12 classes each (27 graph nodes),
+2 cores: clean 48.7 s with a peak of 588 MiB and 2 compilers at once;
+unchanged 25 ms; a body edit in a bottom module 2.3 s (4 dependents kept by
+their unchanged ABI); an ABI change there 10.5 s (5 nodes); a string edit
+188 ms.
+
+Setup's archive step took 7.5 s and peaked at 600 to 635 MiB.
+
+On the 4-module sample and the same sample with AppCompat, Material and
+okio, the APK has the classes, packaged files and resource table of Gradle's
+APK for the same sources (1,414 and 6,792 classes). The differences: Gradle
+adds `META-INF/com/android/build/gradle/app-metadata.properties`; DEX files
+are per module instead of merged (6 against 4); and three `meta-data`
+entries of the AndroidX startup provider come in another order. The second
+APK installs and starts on an Android 9 emulator and shows text built from
+all three library modules.
+
+## Limits
+
+- Kotlin and Java compile with the command-line compilers here. The warm
+  compiler of the next stage replaces them.
+- A package that spans two modules and uses package-private members is
+  covered by the ABI signature, but not common.
+- Every class of a Kotlin file with `inline` functions counts in full, so a
+  body edit in such a file compiles the modules above it.
+- D8 runs per module without a merge. A class that D8 synthesizes for the
+  whole program, such as a `java.lang.Record` stub below API 34, can appear
+  in two DEX files.
+- A project with more than 90 modules uses Gradle: it would need a DEX merge
+  step, which is not there.

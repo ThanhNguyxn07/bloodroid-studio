@@ -12,6 +12,9 @@ const assets = [
   'electron/logcat.cjs', 'web/logcat.js', 'web/logcat.css',
   'web/profiler.js', 'web/profiler.css', 'web/wireless.js', 'web/wireless.css',
   'electron/terminal.cjs', 'web/intelligence.js', 'web/terminal.js', 'web/terminal.css', 'web/vcs.js', 'web/vcs.css',
+  // Sources of the build helper JVM. The builder compiles them with the user's JDK on first use.
+  'forge/ForgeHelper.java', 'forge/ForgeSign.java', 'forge/ForgeMerge.java',
+  'forge/ForgeCompile.java', 'forge/ForgeKotlin.java', 'forge/ForgeD8.java', 'forge/ForgeTrain.java',
 ]
 
 function stageApp(root, app, bin, platform = 'linux') {

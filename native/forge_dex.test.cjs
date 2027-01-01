@@ -15,7 +15,8 @@ function fixture(t, language) {
   t.after(() => fs.rmSync(home, {recursive:true, force:true}))
   const root = path.join(home, 'Project ; $ 日本')
   const data = path.join(home, 'data')
-  const env = {...process.env, HOME:home, BS_SESSION:home, BS_DATA:data, BS_PROJECT:root,
+  // These tests cover the command-line DEX path. The helper path has its own.
+  const env = {...process.env, BS_FORGE_CODE:'0', HOME:home, BS_SESSION:home, BS_DATA:data, BS_PROJECT:root,
     BS_BIN:bin, BS_APP:app}
   if (language === 'java') delete env.BS_R8
   function call(op, request) {

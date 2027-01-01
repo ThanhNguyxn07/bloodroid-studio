@@ -13,7 +13,7 @@ test('Ubuntu package installs the desktop app, compiler tools and guest executab
   const payload = path.join(app, 'resources/app')
   const files = [
     'build/diagnostics', 'build/profiler', 'build/terminal', 'build/vcs',
-    'build/analysis', 'build/device', 'build/logcat',
+    'build/analysis', 'build/device', 'build/model', 'template/model.init.gradle', 'build/logcat',
     'build/guest', 'build/tools', 'build/workspace', 'build/builder', 'build/deps', 'build/router',
     'build/runner', 'build/provision', 'build/image',
     'web/index.html', 'web/studio.css', 'web/studio.js', 'web/setup.js', 'web/editor.js',
@@ -23,6 +23,8 @@ test('Ubuntu package installs the desktop app, compiler tools and guest executab
     'web/logcat.js', 'web/logcat.css',
     'web/mirror.js', 'web/mirror.css', 'web/preview.js', 'web/mark.svg', 'template/MainActivity.kt',
     'template/MainActivity.java', 'template/AndroidManifest.xml', 'electron/main.cjs',
+    'forge/ForgeHelper.java', 'forge/ForgeSign.java', 'forge/ForgeMerge.java',
+    'forge/ForgeCompile.java', 'forge/ForgeKotlin.java', 'forge/ForgeD8.java', 'forge/ForgeTrain.java',
     'electron/preload.cjs', 'electron/host.cjs', 'electron/mirror.cjs', 'electron/logcat.cjs', 'electron/terminal.cjs', 'electron/icon.png'
   ]
   for (const file of [...files, 'runtime/electron', 'runtime/chrome-sandbox',
@@ -44,12 +46,12 @@ test('Ubuntu package installs the desktop app, compiler tools and guest executab
   for (const file of ['resources/default_app.asar', 'locales/de.pak', 'electron']) {
     assert.ok(!fs.existsSync(path.join(app, file)), file)
   }
-  assert.deepEqual(fs.readdirSync(payload).sort(), ['build','electron','package.json','template','web'])
+  assert.deepEqual(fs.readdirSync(payload).sort(), ['build','electron','forge','package.json','template','web'])
   assert.equal(JSON.parse(fs.readFileSync(path.join(payload, 'package.json'))).devDependencies, undefined)
   const mac = path.join(root, 'mac')
   require('../electron/package-app.cjs').stageApp(root, mac, path.join(root, 'build'), 'darwin')
   assert.deepEqual(fs.readdirSync(path.join(mac, 'build')).sort(),
-    ['analysis','builder','deps','device','diagnostics','guest','logcat','profiler','router','terminal','tools','vcs','workspace'])
+    ['analysis','builder','deps','device','diagnostics','guest','logcat','model','profiler','router','terminal','tools','vcs','workspace'])
   const entry = fs.readFileSync(path.join(target, 'usr/share/applications/bloodroid-studio.desktop'), 'utf8')
   const executable = fs.readlinkSync(path.join(target, 'usr/bin/bloodroid-studio'))
   assert.ok(entry.includes('Exec=' + executable + '\n'))
