@@ -1,18 +1,22 @@
 {
   "name": "bloodroid-studio",
   "productName": "Bloodroid Studio",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
+  "license": "Apache-2.0",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.cjs native/*.test.cjs perf/*.test.cjs",
     "test:electron": "node --test tests/electron.test.cjs tests/installer.test.cjs tests/mirror-electron.test.cjs",
     "test:mirror": "electron tests/mirror-desktop.cjs",
-    "test:desktop": "electron tests/electron-smoke.cjs",
+    "test:desktop": "node tests/electron-smoke.cjs",
     "build:native": "sh build.sh",
+    "check:native": "sh packaging/check.sh",
     "package:linux": "npm run build:native && node electron/package-linux.cjs",
     "package:mac": "node packaging/macos/package.cjs",
+    "package:rpm": "npm run build:native && node electron/package-rpm.cjs",
+    "package:appimage": "npm run build:native && node electron/package-appimage.cjs",
     "package:deb": "npm run build:native && node electron/package-deb.cjs"
   },
   "engines": {

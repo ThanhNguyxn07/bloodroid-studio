@@ -1,29 +1,106 @@
 # <img src="../../web/mark.svg" width="32" alt=""> Bloodroid Studio
 
+Built with [orchestrator.inc](https://orchestrator.inc)
+
+**Soutenez le projet** · **[Buy Me a Coffee][coffee]** · **[Rejoignez-nous sur Discord][discord]**
+
 **Français** · [English][en] · **[Les 21 langues][languages]**
 
 Bloodroid Studio est un environnement de développement intégré (IDE) pour créer des applications Android sur ordinateur. Son interface Electron s’exécute dans un bac à sable et communique avec un moteur natif écrit en Blood.
 
 Hors ligne, même sans le SDK Android, vous pouvez modifier du code Java, Kotlin et XML, rechercher du texte dans les modifications non enregistrées, consulter les diagnostics et prévisualiser les interfaces.
 
-## Téléchargements
+## Bloodroid Studio v0.4.0
 
-| Plateforme | Téléchargement | Installation |
-| --- | --- | --- |
-| Ubuntu 24.04 · amd64 · **0.3.1** | [`bloodroid-studio_0.3.1_amd64.deb`][ubuntu]<br>95.6 MiB | Ouvrez le paquet dans [App Center][install]. Ubuntu installe les outils nécessaires pour compiler le projet d’exemple Java hors ligne. |
-| macOS 13+ · Apple Silicon · **0.3.1** | [`Bloodroid-Studio-0.3.1-arm64.tar.xz`][mac-arm]<br>80.2 MiB | Décompressez l’archive et faites glisser **Bloodroid Studio.app** dans le dossier Applications. |
-| macOS 13+ · Intel · **0.3.1** | [`Bloodroid-Studio-0.3.1-x64.tar.xz`][mac-intel]<br>89.0 MiB | Décompressez l’archive et faites glisser **Bloodroid Studio.app** dans le dossier Applications. |
-| Windows · x64 · Portable · **0.2.0** | [`Bloodroid-Studio-0.2.0-windows-x64.7z`][windows]<br>97.7 MiB | Décompressez toute l’archive dans un dossier local dont le chemin est court et ne contient que des caractères ASCII, comme `C:\Bloodroid`. Cette règle vaut aussi pour les chemins des projets. Lancez `Bloodroid Studio.exe`. |
+[Téléchargements · GitHub Releases][releases] · [Installation et mise à niveau][install] · [Plateformes prises en charge][matrix] · [Mesures de performances][measured]
 
-[SHA256SUMS · 0.3.1][checksums] · [SHA256SUMS · Windows 0.2.0][win-checksums] · [Code source (0.3.1 tar.gz)][source]
-
-Mettez à jour manuellement depuis [GitHub Releases][releases]. La version 0.3.1 pour Ubuntu et macOS permet de réutiliser les étapes de compilation vérifiées, de dupliquer l’écran de l’appareil, de naviguer dans le code, de prévisualiser Compose et de créer des commits Git locaux. Elle améliore aussi le déploiement. Le terminal Bash est réservé à Linux. Windows reste en version 0.2.0 tant que sa version ne prend pas en charge le nouveau moteur pour grands projets.
-
-**Préversions.** Les [applications pour macOS][mac] portent une signature ad hoc et n’ont pas été notariées par Apple. Gatekeeper peut les bloquer. La version Windows n’est pas signée et n’a été testée que sous Wine. N’ouvrez que les versions auxquelles vous faites confiance.
+Choisissez un paquet publié pour votre système et vérifiez son empreinte SHA-256. Les paquets disponibles varient selon la version.
 
 ![Interface d’Orbit en cours de modification dans l’éditeur XML, avec un aperçu en temps réel à droite][workspace]
 
-## Grands projets · Bloodroid Studio 0.3.1
+## Projets pris en charge
+
+Studio lit directement les scripts Gradle et les plugins de convention pris en charge. Il peut compiler des applications multimodules même en présence du wrapper. Si la compilation s’arrête à cause d’un plugin non pris en charge ou d’une tâche personnalisée, exécutez les tâches Gradle nécessaires en dehors de Studio.
+
+Pour un projet sans scripts Gradle, placez [`bloodforge.toml`][config] à la racine du projet.
+
+[Guide de compilation][build] · [Maven][deps] · [Variantes (APK / AAB)][variants] · [C/C++][ndk] · [Tests et lint][checks]
+
+[Lecture du modèle du projet · médiane · 4 vCPU · n=9][measured]<br>
+AntennaPod **22.175 ms** · Now in Android **23.623 ms** · Thunderbird **117.663 ms**
+
+## Exécuter votre première application
+
+1. Choisissez **New project** pour créer un minuteur en Java ou en Kotlin dans un dossier vide, ou **Open project** pour travailler dans un dossier existant.
+2. Ouvrez **Manage tools** ou **Studio setup**. Sélectionnez **Java & XML** ou **Kotlin & XML**, vérifiez quels outils manquent et lisez les conditions d’utilisation du SDK. ADB permet de se connecter aux appareils. La compilation nécessite aussi [un JDK et le SDK Android][setup].
+3. Modifiez `app/src/main/res/layout/activity_main.xml`. L’[aperçu][preview] donne une approximation du rendu sous Android. Vérifiez le résultat sur un appareil.
+4. Sélectionnez **Build**. Ne faites confiance qu’aux projets que vous avez examinés. Les scripts de compilation peuvent exécuter des commandes avec vos droits d’accès. Vous trouverez l’APK de débogage signé dans `app/build/outputs/apk/debug/`.
+5. Activez le débogage USB et autorisez un ordinateur de confiance, ou démarrez un appareil virtuel. Sélectionnez l’appareil cible et cliquez sur **Run**. Utilisez **Logcat** pour consulter les journaux ou **Debug** pour définir des points d’arrêt en Java.
+
+[Raccourcis de l’éditeur][editor] · [Configuration USB][usb] · [Appareils et débogage][devices]
+
+## Compiler et tester Studio
+
+Sous Linux x86-64, installez Git, Node.js 22.12+, npm, Clang et LLVM 18, GNU coreutils, awk, un éditeur de liens et les outils de compilation habituels. Utilisez un environnement de bureau graphique disposant des bibliothèques d’Electron et prenant en charge le bac à sable de Chromium. La compilation télécharge la [version spécifiée de la chaîne d’outils Anomaly Blood 0.0.30][blood], sauf si `ANOMALY_BLOOD_ROOT` pointe vers une copie locale de cette révision.
+
+```sh
+npm ci
+sh packaging/toolchain.sh
+npm run build:native
+npm run check:native
+npm start
+```
+
+Après avoir fermé Studio, lancez les tests depuis la racine du dépôt.
+
+```sh
+npm test
+npm run test:desktop
+```
+
+[Prérequis pour les tests][tests] · [Architecture et création des paquets de l’application de bureau][desktop] · [Routeur natif][router]
+
+## Versions précédentes
+
+### Des builds plus rapides · [Bloodroid Studio 0.3.2][release-032]
+
+Les applications Kotlin et Java se compilent plus vite avec la version 0.3.2. Kotlin est compilé de façon incrémentale dans un assistant de build éphémère qui se ferme à la fin du build, les ressources sont liées avec aapt2, les fichiers de build Gradle sont lus nativement et les applications à plusieurs modules se compilent sans Gradle.
+
+| Mesure | 0.3.1 | 0.3.2 |
+| --- | ---: | ---: |
+| Application Kotlin : rebuild après une modification du code | 5.43 s | 4.03 s |
+| Application Kotlin : build complet | 5.41 s | 4.32 s |
+| App Kotlin : première compilation | 9.21 s | 8.39 s |
+| App Kotlin : première compilation sans l’archive de classes du compilateur | 9.21 s | 9.89 s |
+| Application Java : rebuild après une modification du code | 1.37 s | 1.16 s |
+| Application Kotlin : rebuild après une modification XML | 914 ms | 403 ms |
+| Build sans aucun changement | 99 ms | 13 ms |
+| Pic de mémoire des outils de build (modification Kotlin) | 270 MiB | 246 MiB |
+| Mémoire au repos avec un projet ouvert | 238.5 MiB | 238.7 MiB |
+| Outils de build restant en mémoire après un build | Aucun | Aucun |
+
+Les mêmes builds, limités à 2 cœurs de processeur et 4 GiB de mémoire :
+
+| Mesure | 0.3.1 | 0.3.2 |
+| --- | ---: | ---: |
+| Application Kotlin : rebuild après une modification du code | 5.72 s | 4.03 s |
+| Application Kotlin : build complet | 5.78 s | 4.38 s |
+| App Kotlin : première compilation | 10.40 s | 9.20 s |
+| App Kotlin : première compilation sans l’archive de classes du compilateur | 10.40 s | 10.59 s |
+| Application Java : rebuild après une modification du code | 1.42 s | 1.23 s |
+| Application Kotlin : rebuild après une modification XML | 904 ms | 405 ms |
+| Build sans aucun changement | 97 ms | 13 ms |
+| Pic de mémoire des outils de build (modification Kotlin) | 284 MiB | 245 MiB |
+| Mémoire au repos avec un projet ouvert | 238.9 MiB | 239.5 MiB |
+| Outils de build restant en mémoire après un build | Aucun | Aucun |
+
+Moyennes de cinq séries alternées sur une VM Linux à quatre cœurs, avec des applications d’exemple générées. Windows 0.2.0 n’inclut pas ces changements. [Méthode et résultats][perf] · 2027-01-01
+
+Après une mise à jour de Studio, du JDK ou de Kotlin, l’archive de classes du compilateur est de nouveau disponible lorsque l’assistant installe un composant. Sans cette archive, la première compilation d’un nouveau projet Kotlin prend plus de temps. Les mesures portent sur de petites applications d’exemple sous Linux.
+
+Également nouveau : un panneau Logcat en direct, un débogueur natif pour Kotlin et Java, et un déploiement qui vérifie ce qui est installé et n’installe qu’une seule fois.
+
+### Grands projets · Bloodroid Studio 0.3.1
 
 Les projets de toute taille s’ouvrent désormais. La limite de 10,000 fichiers a disparu. Studio enregistre son index sur le disque, ne relit que les fichiers modifiés et indexe en arrière-plan pendant que vous continuez à travailler.
 
@@ -39,7 +116,7 @@ Les projets de toute taille s’ouvrent désormais. La limite de 10,000 fichiers
 
 Mesures effectuées sur une VM Linux à quatre cœurs. Le projet de 100,000 fichiers est synthétique. Windows 0.2.0 n’inclut pas ce moteur. [Méthode et résultats][perf]
 
-## Mesures de performances · Bloodroid Studio 0.2.0
+### Mesures de performances · Bloodroid Studio 0.2.0
 
 Nous avons ouvert Orbit, une petite application Java, tour à tour dans Bloodroid Studio 0.2.0 et Android Studio Rabbit 3 (2026.2.3 Patch 1), sur la même machine virtuelle Ubuntu 24.04 x64. Chaque valeur est la médiane de trois essais, sauf la taille après décompression, mesurée une seule fois.
 
@@ -58,46 +135,22 @@ Pour les démarrages à froid, nous avons réinitialisé le profil ou le cache d
 
 [Méthode et résultats][perf] · [Données brutes (JSON)][data] · [Vérification et limites][verification]
 
-## Exécuter votre première application
+## Licence
 
-1. Choisissez **New project** pour créer un minuteur en Java ou en Kotlin dans un dossier vide, ou **Open project** pour travailler dans un dossier existant.
-2. Ouvrez **Manage tools** ou **Studio setup**. Sélectionnez **Java & XML** ou **Kotlin & XML**, vérifiez quels outils manquent et lisez les conditions d’utilisation du SDK. ADB permet de se connecter aux appareils. La compilation nécessite aussi [un JDK et le SDK Android][setup].
-3. Modifiez `app/src/main/res/layout/activity_main.xml`. L’[aperçu][preview] donne une approximation du rendu sous Android. Vérifiez le résultat sur un appareil.
-4. Sélectionnez **Build**. Ne faites confiance qu’aux projets que vous avez examinés. Les scripts de compilation peuvent exécuter des commandes avec vos droits d’accès. Vous trouverez l’APK de débogage signé dans `app/build/outputs/apk/debug/`.
-5. Activez le débogage USB et autorisez un ordinateur de confiance, ou démarrez un appareil virtuel. Sélectionnez l’appareil cible et cliquez sur **Run**. Utilisez **Logcat** pour consulter les journaux ou **Debug** pour définir des points d’arrêt en Java.
-
-[Raccourcis de l’éditeur][editor] · [Configuration USB][usb] · [Appareils et débogage][devices]
-
-## Projets pris en charge
-
-- La **compilation directe** utilise le [moteur de compilation de Blood][build] pour les projets générés qui comportent un seul module et des scripts standard. Ce moteur prend en charge les fichiers JAR locaux contenant des classes et [certaines dépendances de Maven Central][deps].
-- **Gradle** est prioritaire si le projet inclut un wrapper. Pour les compilations personnalisées sans wrapper, installez **Gradle compatibility**. Studio exécute `:app:assembleDebug` et attend l’APK de débogage standard. D’autres modules, des variantes de produit ou des fichiers de sortie renommés peuvent nécessiter une procédure de compilation Gradle distincte.
-
-## Compiler et tester Studio
-
-Sous Linux x86-64, installez Git, Node.js 22.12+, npm, Clang et LLVM 18, GNU coreutils, awk, un éditeur de liens et les outils de compilation habituels. Utilisez un environnement de bureau graphique disposant des bibliothèques d’Electron et prenant en charge le bac à sable de Chromium. La compilation télécharge la [version spécifiée de la chaîne d’outils Blood][blood], sauf si `BLOOD_ROOT` pointe vers une copie locale de cette révision.
-
-```sh
-npm ci
-npm run build:native
-npm start
-```
-
-Après avoir fermé Studio, lancez les tests depuis la racine du dépôt.
-
-```sh
-npm test
-npm run test:desktop
-```
-
-[Prérequis pour les tests][tests] · [Architecture et création des paquets de l’application de bureau][desktop] · [Routeur natif][router]
+Bloodroid Studio est distribué sous la [licence Apache 2.0][license]. Les paquets contiennent les [mentions des composants tiers][notices]. Envie d’aider ? Lisez le [guide de contribution][contributing].
 
 [en]: ../../README.md
 [languages]: ../languages.md
+[matrix]: ../support.md
+[measured]: ../../perf/README.md#v040
+[variants]: ../release-builds.md
+[ndk]: ../native-builds.md
+[checks]: ../tests.md
+[config]: ../bloodforge.md
 [install]: ../installer.md
-[mac]: ../../packaging/macos/README.md
 [workspace]: ../workspace.png
 [indexing]: ../images/large-project/editing-while-indexing.png
+[release-032]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/tag/v0.3.2
 [perf]: ../../perf/README.md
 [data]: ../../perf/orbit.json
 [verification]: ../verification.md
@@ -108,15 +161,13 @@ npm run test:desktop
 [devices]: ../devices.md
 [build]: ../android-build.md
 [deps]: ../dependencies.md
-[blood]: https://github.com/jkindrix/blood/tree/3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2
+[blood]: https://github.com/anomalyco/blood/releases/tag/v0.0.30
 [tests]: ../../tests/README.md
 [desktop]: ../electron.md
 [router]: ../../native/router.blood
-[ubuntu]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/bloodroid-studio_0.3.1_amd64.deb
-[mac-arm]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/Bloodroid-Studio-0.3.1-arm64.tar.xz
-[mac-intel]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/Bloodroid-Studio-0.3.1-x64.tar.xz
-[windows]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.2.0/Bloodroid-Studio-0.2.0-windows-x64.7z
-[checksums]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/SHA256SUMS
-[source]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/bloodroid-studio-0.3.1-source.tar.gz
 [releases]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases
-[win-checksums]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.2.0/SHA256SUMS
+[coffee]: https://buymeacoffee.com/cmohak2004z
+[discord]: https://discord.gg/nXWTCq6Fkk
+[license]: ../../LICENSE
+[notices]: ../../THIRD_PARTY_NOTICES.md
+[contributing]: ../../CONTRIBUTING.md

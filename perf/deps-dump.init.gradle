@@ -1,0 +1,431 @@
+// Gradle init script: dumps declared dependency model + resolved ground truth.
+//
+//   ./gradlew -I perf/deps-dump.init.gradle bsDump -PbsApp=:app -PbsVariant=demoDebug -PbsOut=/abs/dir
+//
+// Optional: -PbsArtifacts=false  (skip listing artifact file names; listing them downloads
+//                                 the primary jar/aar of every external component, no transforms)
+//
+// Only public Gradle API is used, except two best-effort reflective lookups
+// (plugin ids, repository of a resolved component) that are wrapped in try/catch.
+
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.FileCollectionDependency
+import org.gradle.api.artifacts.ModuleDependency
+import org.gradle.api.artifacts.ProjectDependency
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.repositories.IvyArtifactRepository
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.artifacts.repositories.FlatDirectoryArtifactRepository
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
+// Included builds (build-logic, composite "components" builds...) also receive init scripts.
+// The main build owns the task; included builds only register their root project + Android
+// variants in a state object shared through System.properties (same JVM, use --no-daemon).
+def bsIsMain = gradle.parent == null
+def bsState
+if (bsIsMain) {
+    bsState = [settingsRepos: [], androidVariants: [:], includedRoots: [:]]   // androidVariants: buildTreePath -> [variantInfo]
+    System.getProperties().put('bloodroid.deps.state', bsState)
+} else {
+    bsState = System.getProperties().get('bloodroid.deps.state')
+    if (bsState == null) return
+}
+def bsPath = { p -> try { return p.buildTreePath } catch (Throwable t) { return p.path } }
+
+if (bsIsMain) {
+    gradle.settingsEvaluated { s ->
+        try {
+            bsState.settingsRepos = s.dependencyResolutionManagement.repositories
+        } catch (Throwable t) {
+            bsState.settingsReposError = t.toString()
+        }
+    }
+} else {
+    gradle.rootProject { r -> bsState.includedRoots[bsPath(r)] = r }
+    gradle.settingsEvaluated { s ->
+        try { bsState['includedRepos:' + s.rootProject.name] = s.dependencyResolutionManagement.repositories } catch (Throwable ignored) {}
+    }
+}
+
+// Record Android variants (name / build type / flavors / minSdk) through the public variant API.
+gradle.allprojects { p ->
+    ['com.android.application', 'com.android.library', 'com.android.dynamic-feature', 'com.android.test',
+     'com.android.kotlin.multiplatform.library'].each { pid ->
+        p.plugins.withId(pid) {
+            try {
+                def ac = p.extensions.findByName('androidComponents')
+                if (ac != null) {
+                    ac.onVariants(ac.selector().all()) { v ->
+                        def info = [name: v.name]
+                        try { info.buildType = v.buildType } catch (Throwable ignored) {}
+                        try { info.flavors = v.productFlavors.collect { it.second } } catch (Throwable ignored) {}
+                        try { info.flavorDimensions = v.productFlavors.collect { it.first } } catch (Throwable ignored) {}
+                        try { info.minSdk = v.minSdk.apiLevel } catch (Throwable ignored) {
+                            try { info.minSdk = v.minSdkVersion.apiLevel } catch (Throwable ignored2) {}
+                        }
+                        def l = bsState.androidVariants[bsPath(p)]
+                        if (l == null) { l = []; bsState.androidVariants[bsPath(p)] = l }
+                        l << info
+                    }
+                }
+            } catch (Throwable t) {
+                p.logger.warn("bsDump: cannot hook androidComponents of ${p.path}: ${t}")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+def bsRepoList = { repos ->
+    def out = []
+    repos.each { r ->
+        if (r instanceof MavenArtifactRepository) out << r.url.toString()
+        else if (r instanceof IvyArtifactRepository) out << ('ivy:' + r.url.toString())
+        else if (r instanceof FlatDirectoryArtifactRepository) out << ('flatDir:' + r.dirs.join(','))
+        else out << ('other:' + r.name)
+    }
+    out
+}
+
+def bsAttrs = { container ->
+    // returns [platform: 'platform'|'enforced'|null, attributes: [k: v]]
+    def res = [platform: null, attributes: [:]]
+    if (container == null) return res
+    container.keySet().each { k ->
+        def v = String.valueOf(container.getAttribute(k))
+        if (k.name == 'org.gradle.category' && v == 'platform') res.platform = 'platform'
+        else if (k.name == 'org.gradle.category' && v == 'enforced-platform') res.platform = 'enforced'
+        else res.attributes[k.name] = v
+    }
+    res
+}
+
+def bsExcludes = { rules -> rules.collect { [group: it.group ?: '', module: it.module ?: ''] } }
+
+def bsVersion = { m, vc ->
+    m.version = vc?.requiredVersion ?: ''
+    m.strictly = vc?.strictVersion ?: ''
+    m.prefer = vc?.preferredVersion ?: ''
+    m.reject = vc?.rejectedVersions ? new ArrayList(vc.rejectedVersions) : []
+}
+
+def bsDep = { String cfgName, dep ->
+    def m = [configuration: cfgName]
+    if (dep instanceof ProjectDependency) {
+        def path
+        try { path = dep.path } catch (Throwable t) { path = dep.dependencyProject.path }
+        m.project = path
+    } else if (dep instanceof ExternalModuleDependency) {
+        m.group = dep.group ?: ''
+        m.name = dep.name
+        bsVersion(m, dep.versionConstraint)
+    } else if (dep instanceof FileCollectionDependency) {
+        try { m.files = dep.files.files.collect { it.absolutePath }.sort() }
+        catch (Throwable t) { m.files = []; m.filesError = t.toString() }
+        return m
+    } else {
+        m.other = dep.getClass().name
+        m.group = dep.group ?: ''
+        m.name = dep.name
+        m.version = dep.version ?: ''
+        return m
+    }
+    if (dep instanceof ModuleDependency) {
+        m.transitive = dep.transitive
+        m.exclude = bsExcludes(dep.excludeRules)
+        def arts = dep.artifacts
+        m.classifier = arts ? (arts.first().classifier ?: '') : ''
+        m.ext = arts ? (arts.first().extension ?: '') : ''
+        if (arts.size() > 1 || (arts && arts.first().name != dep.name)) {
+            m.artifacts = arts.collect { [name: it.name, type: it.type ?: '', ext: it.extension ?: '', classifier: it.classifier ?: ''] }
+        }
+        def a = bsAttrs(dep.attributes)
+        if (a.platform) m.platform = a.platform
+        m.attributes = a.attributes
+        m.capabilities = dep.requestedCapabilities.collect { it.group + ':' + it.name }
+        try { if (dep.targetConfiguration) m.targetConfiguration = dep.targetConfiguration } catch (Throwable ignored) {}
+        try { if (dep.endorsingStrictVersions) m.endorseStrictVersions = true } catch (Throwable ignored) {}
+        try { if (dep.reason) m.reason = dep.reason } catch (Throwable ignored) {}
+        if (dep instanceof ExternalModuleDependency) {
+            try { if (dep.changing) m.changing = true } catch (Throwable ignored) {}
+            try { if (dep.force) m.force = true } catch (Throwable ignored) {}
+        }
+    }
+    m
+}
+
+def bsConstraint = { String cfgName, c ->
+    def m = [configuration: cfgName, group: c.group ?: '', name: c.name]
+    bsVersion(m, c.versionConstraint)
+    try {
+        // project(...) constraints
+        if (c.metaClass.respondsTo(c, 'getProjectDependency')) m.project = c.projectDependency.path
+        else if (c.metaClass.respondsTo(c, 'getProjectPath')) m.project = c.projectPath
+    } catch (Throwable ignored) {}
+    def a = bsAttrs(c.attributes)
+    if (a.platform) m.platform = a.platform
+    if (a.attributes) m.attributes = a.attributes
+    try { if (c.reason) m.reason = c.reason } catch (Throwable ignored) {}
+    m
+}
+
+def bsPluginIds = { p ->
+    def ids = new TreeSet()
+    p.plugins.each { pl ->
+        def id = null
+        try {
+            def opt = p.pluginManager.findPluginIdForClass(pl.getClass())
+            if (opt != null && opt.isPresent()) id = opt.get().toString()
+        } catch (Throwable ignored) {}
+        ids << (id ?: ('class:' + pl.getClass().name.replaceAll(/_Decorated$/, '')))
+    }
+    new ArrayList(ids)
+}
+
+def bsIsBucket = { c -> !c.canBeResolved && !c.canBeConsumed }
+def bsIsClasspath = { c -> c.canBeResolved && (c.name ==~ /(?i).*(runtime|compile)classpath$/) }
+def bsIsElements = { c -> c.canBeConsumed && !c.canBeResolved && c.name.endsWith('Elements') }
+
+def bsModule = { p, String variantName ->
+    def m = [:]
+    m.dir = p.projectDir.absolutePath
+    m.plugins = bsPluginIds(p)
+    if (bsState.androidVariants[bsPath(p)]) m.androidVariants = bsState.androidVariants[bsPath(p)]
+    try {
+        def repos = bsRepoList(p.repositories)
+        if (repos) m.repositories = repos
+    } catch (Throwable ignored) {}
+    def deps = [], constraints = [], excludes = [:], forced = [:], hierarchy = [:], consumable = [:], resolvable = [:]
+    def cfgs = new ArrayList(p.configurations).sort { it.name }
+    cfgs.each { c ->
+        def bucket = bsIsBucket(c), cp = bsIsClasspath(c), el = bsIsElements(c)
+        if (!(bucket || cp || el)) return
+        try {
+            c.dependencies.each { d -> deps << bsDep(c.name, d) }
+            c.dependencyConstraints.each { dc -> constraints << bsConstraint(c.name, dc) }
+            def ex = bsExcludes(c.excludeRules)
+            def isVariantCp = cp && (c.name in [variantName + 'RuntimeClasspath', variantName + 'CompileClasspath',
+                                                'runtimeClasspath', 'compileClasspath'])
+            if (ex || isVariantCp) excludes[c.name] = ex
+            if (cp) {
+                def f = c.resolutionStrategy.forcedModules.collect { "${it.group}:${it.name}:${it.version}".toString() }
+                if (f || isVariantCp) forced[c.name] = f
+            }
+            if (cp || el) {
+                hierarchy[c.name] = c.hierarchy.findAll { it.name != c.name }.collect { it.name }
+            }
+            if (cp) {
+                try {
+                    def am = new TreeMap()
+                    c.attributes.keySet().each { k -> am[k.name] = String.valueOf(c.attributes.getAttribute(k)) }
+                    resolvable[c.name] = am
+                } catch (Throwable t) {
+                    m.errors = (m.errors ?: []) + ["${c.name} attributes: ${t}".toString()]
+                }
+            }
+            if (el) {
+                consumable[c.name] = bsAttrs(c.attributes).with { a ->
+                    def am = new TreeMap(a.attributes)
+                    if (a.platform) am['org.gradle.category'] = (a.platform == 'enforced' ? 'enforced-platform' : 'platform')
+                    am
+                }
+            }
+        } catch (Throwable t) {
+            m.errors = (m.errors ?: []) + ["${c.name}: ${t}".toString()]
+        }
+    }
+    m.dependencies = deps
+    m.constraints = constraints
+    m.excludes = excludes
+    m.forced = forced
+    m.hierarchy = hierarchy
+    m.consumableAttributes = consumable
+    m.resolvableAttributes = resolvable
+    m
+}
+
+def bsCompRepo = { comp ->
+    // internal API, best effort
+    try { def n = comp.repositoryName; if (n != null) return String.valueOf(n) } catch (Throwable ignored) {}
+    try { def n = comp.repositoryId; if (n != null) return String.valueOf(n) } catch (Throwable ignored) {}
+    ''
+}
+
+def bsResolve = { app, String cfgName, String prefix, File outDir, boolean wantArtifacts, Map timing, Set seenProjects ->
+    def cfg = app.configurations.getByName(cfgName)
+    long t0 = System.nanoTime()
+    def root = cfg.incoming.resolutionResult.root
+    def comps = cfg.incoming.resolutionResult.allComponents
+    timing[cfgName + '.graphMs'] = (long) ((System.nanoTime() - t0) / 1000000L)
+
+    // artifact file names of external components (primary artifacts, no artifactType requested => no transforms)
+    def files = [:].withDefault { new TreeSet() }
+    def artifactNote = ''
+    if (wantArtifacts) {
+        try {
+            long t1 = System.nanoTime()
+            def view = cfg.incoming.artifactView { v ->
+                v.lenient = true
+                v.componentFilter { it instanceof ModuleComponentIdentifier }
+            }
+            view.artifacts.artifacts.each { a ->
+                def id = a.id.componentIdentifier
+                if (id instanceof ModuleComponentIdentifier) files["${id.group}:${id.module}:${id.version}".toString()] << a.file.name
+            }
+            def fails = view.artifacts.failures
+            if (fails) artifactNote = "artifact listing failures (${fails.size()}): " + fails.take(20).collect { String.valueOf(it.message).readLines()[0] }.join(' | ')
+            timing[cfgName + '.artifactsMs'] = (long) ((System.nanoTime() - t1) / 1000000L)
+        } catch (Throwable t) {
+            artifactNote = "artifact listing failed: ${t}"
+            files.clear()
+        }
+    }
+
+    def ext = [], projs = [], repoLines = [], graph = []
+    comps.each { c ->
+        def variants = c.variants.collect { it.displayName }
+        if (c.id instanceof ModuleComponentIdentifier) {
+            def gav = "${c.id.group}:${c.id.module}:${c.id.version}".toString()
+            ext << (gav + '\t' + variants.join(',') + '\t' + files[gav].join(','))
+            repoLines << (gav + '\t' + bsCompRepo(c))
+        } else if (c.id instanceof ProjectComponentIdentifier) {
+            def path
+            try { path = c.id.buildTreePath } catch (Throwable t) { path = c.id.projectPath }
+            seenProjects << path
+            projs << (path + '\t' + variants.join(','))
+        } else {
+            projs << ('OTHER ' + c.id.displayName + '\t' + variants.join(','))
+        }
+        c.dependencies.each { d ->
+            def mark = d.constraint ? ' (c)' : ''
+            if (d instanceof ResolvedDependencyResult) {
+                def reason = d.selected.selectionReason.descriptions.collect { it.description }.join('; ')
+                def sv = ''
+                try { sv = ' {' + d.resolvedVariant.displayName + '}' } catch (Throwable ignored) {}
+                graph << ("${c.id.displayName} -> ${d.requested.displayName}${mark} -> ${d.selected.id.displayName}${sv} [${reason}]".toString())
+            } else if (d instanceof UnresolvedDependencyResult) {
+                graph << ("${c.id.displayName} -> ${d.requested.displayName}${mark} -> UNRESOLVED [${String.valueOf(d.failure?.message).readLines().join(' / ')}]".toString())
+            }
+        }
+    }
+    new File(outDir, prefix + '.txt').text = ext.sort().join('\n') + '\n'
+    new File(outDir, prefix + '-projects.txt').text = projs.sort().join('\n') + '\n'
+    new File(outDir, prefix + '-graph.txt').text = graph.sort().unique().join('\n') + '\n'
+    if (repoLines.any { !it.endsWith('\t') }) new File(outDir, prefix + '-repos.txt').text = repoLines.sort().join('\n') + '\n'
+    timing[cfgName + '.externalComponents'] = ext.size()
+    timing[cfgName + '.projectComponents'] = projs.size()
+    if (artifactNote) timing[cfgName + '.artifactNote'] = artifactNote
+}
+
+def allProjectsForVersions = { root ->
+    def l = new ArrayList(root.allprojects)
+    bsState.includedRoots.values().each { r -> try { l.addAll(r.allprojects) } catch (Throwable ignored) {} }
+    l
+}
+
+// AGP version: com.android.Version loaded through the class loader of an applied Android plugin.
+def bsAgpVersion = { projects ->
+    for (p in projects) {
+        for (pl in p.plugins) {
+            if (!pl.getClass().name.startsWith('com.android.')) continue
+            try {
+                return String.valueOf(pl.getClass().classLoader.loadClass('com.android.Version').getField('ANDROID_GRADLE_PLUGIN_VERSION').get(null))
+            } catch (Throwable ignored) {}
+        }
+    }
+    ''
+}
+
+// Kotlin Gradle plugin version: pluginVersion of an applied Kotlin plugin, else kotlin extension's coreLibrariesVersion.
+def bsKotlinVersion = { projects ->
+    for (p in projects) {
+        for (pl in p.plugins) {
+            if (!pl.getClass().name.startsWith('org.jetbrains.kotlin.gradle.')) continue
+            try { def v = pl.pluginVersion; if (v) return String.valueOf(v) } catch (Throwable ignored) {}
+        }
+    }
+    for (p in projects) {
+        try { def v = p.extensions.findByName('kotlin')?.coreLibrariesVersion; if (v) return String.valueOf(v) } catch (Throwable ignored) {}
+    }
+    ''
+}
+
+// ---------------------------------------------------------------- task
+
+if (bsIsMain) gradle.rootProject { root ->
+    root.tasks.register('bsDump') { t ->
+        t.group = 'help'
+        t.description = 'Dumps declared dependency model and resolved classpaths (see perf/deps-dump.init.gradle)'
+        try { t.notCompatibleWithConfigurationCache('reads the project model at execution time') } catch (Throwable ignored) {}
+        t.outputs.upToDateWhen { false }
+        t.doLast {
+            String appPath = root.findProperty('bsApp') ?: ':app'
+            String variantName = root.findProperty('bsVariant') ?: 'debug'
+            def outProp = root.findProperty('bsOut')
+            if (!outProp) throw new GradleException('bsDump: -PbsOut=/abs/dir is required')
+            File outDir = new File(outProp.toString())
+            outDir.mkdirs()
+            boolean wantArtifacts = (root.findProperty('bsArtifacts') ?: 'true').toString() != 'false'
+            def app = root.project(appPath)
+            def timing = new TreeMap()
+
+            // 1) resolve first so lazily added default dependencies are present in the buckets
+            def rtName = variantName + 'RuntimeClasspath', ccName = variantName + 'CompileClasspath'
+            if (app.configurations.findByName(rtName) == null) {
+                rtName = 'runtimeClasspath'; ccName = 'compileClasspath'
+            }
+            def seenProjects = new TreeSet()
+            long t0 = System.nanoTime()
+            bsResolve(app, rtName, 'runtime', outDir, wantArtifacts, timing, seenProjects)
+            bsResolve(app, ccName, 'compile', outDir, wantArtifacts, timing, seenProjects)
+            timing['totalResolveMs'] = (long) ((System.nanoTime() - t0) / 1000000L)
+
+            // 2) declared model
+            def model = [schema: 1, app: appPath]
+            def vinfo = (bsState.androidVariants[appPath] ?: []).find { it.name == variantName }
+            model.variant = [name: variantName, buildType: vinfo?.buildType ?: '', flavors: vinfo?.flavors ?: []]
+            model.minSdk = vinfo?.minSdk
+            model.resolvedConfigurations = [runtime: rtName, compile: ccName]
+            def repos = new LinkedHashSet()
+            try { repos.addAll(bsRepoList(bsState.settingsRepos)) } catch (Throwable e) { model.repositoriesError = e.toString() }
+            root.allprojects.each { p -> try { repos.addAll(bsRepoList(p.repositories)) } catch (Throwable ignored) {} }
+            model.repositories = new ArrayList(repos)
+            def repoNames = [:]
+            try {
+                bsState.settingsRepos.each { r -> repoNames[r.name] = bsRepoList([r])[0] }
+                root.allprojects.each { p -> p.repositories.each { r -> repoNames[r.name] = bsRepoList([r])[0] } }
+            } catch (Throwable ignored) {}
+            model.repositoryNames = repoNames   // names as used in runtime-repos.txt / compile-repos.txt
+            model.gradleVersion = gradle.gradleVersion
+            model.agpVersion = bsAgpVersion(allProjectsForVersions(root))
+            model.kotlinVersion = bsKotlinVersion(allProjectsForVersions(root))
+            def modules = new TreeMap()
+            root.allprojects.each { p -> modules[p.path] = bsModule(p, variantName) }
+            // projects of included builds that take part in the resolved graphs (dependency substitution)
+            def included = [:]
+            bsState.includedRoots.each { bp, r ->
+                def used = r.allprojects.findAll { bsPath(it) in seenProjects }
+                if (used) {
+                    included[bp] = [dir: r.projectDir.absolutePath, projects: used.collect { bsPath(it) }]
+                    r.allprojects.each { p ->
+                        modules[bsPath(p)] = bsModule(p, variantName)
+                        modules[bsPath(p)].includedBuild = bp
+                        modules[bsPath(p)].pathInBuild = p.path
+                        try { repos.addAll(bsRepoList(p.repositories)) } catch (Throwable ignored) {}
+                    }
+                    try { repos.addAll(bsRepoList(bsState['includedRepos:' + r.name] ?: [])) } catch (Throwable ignored) {}
+                }
+            }
+            model.includedBuilds = included
+            model.repositories = new ArrayList(repos)
+            model.modules = modules
+            new File(outDir, 'model.json').text = JsonOutput.prettyPrint(JsonOutput.toJson(model)) + '\n'
+            new File(outDir, 'timing.txt').text = timing.collect { k, v -> "${k}\t${v}" }.join('\n') + '\n'
+            println "bsDump: wrote ${outDir} (${timing})"
+        }
+    }
+}

@@ -1,5 +1,9 @@
 # <img src="../../web/mark.svg" width="32" alt=""> Bloodroid Studio
 
+Built with [orchestrator.inc](https://orchestrator.inc)
+
+**از پروژه حمایت کنید** · **[Buy Me a Coffee][coffee]** · **[در Discord به ما بپیوندید][discord]**
+
 <div dir="rtl">
 
 **فارسی** · [English][en] · **[همهٔ 21 زبان][languages]**
@@ -8,24 +12,105 @@
 
 حتی بدون Android SDK هم می‌توانید به‌صورت آفلاین فایل‌های Java، Kotlin و XML را ویرایش کنید، در تغییرات ذخیره‌نشده جست‌وجو کنید، خطاها و هشدارها را بررسی کنید و پیش‌نمایش چیدمان‌ها را ببینید.
 
-## دانلودها
+## Bloodroid Studio v0.4.0
 
-| پلتفرم | دانلود | نصب |
-| --- | --- | --- |
-| Ubuntu 24.04 · amd64 · **0.3.1** | [`bloodroid-studio_0.3.1_amd64.deb`][ubuntu]<br>95.6 MiB | بسته را در [App Center][install] باز کنید. اوبونتو ابزارهای لازم برای ساخت آفلاین پروژهٔ نمونهٔ Java را نصب می‌کند. |
-| macOS 13+ · Apple Silicon · **0.3.1** | [`Bloodroid-Studio-0.3.1-arm64.tar.xz`][mac-arm]<br>80.2 MiB | فایل‌ها را از حالت فشرده خارج کنید و **Bloodroid Studio.app** را به پوشهٔ Applications بکشید. |
-| macOS 13+ · Intel · **0.3.1** | [`Bloodroid-Studio-0.3.1-x64.tar.xz`][mac-intel]<br>89.0 MiB | فایل‌ها را از حالت فشرده خارج کنید و **Bloodroid Studio.app** را به پوشهٔ Applications بکشید. |
-| Windows · x64 · قابل حمل · **0.2.0** | [`Bloodroid-Studio-0.2.0-windows-x64.7z`][windows]<br>97.7 MiB | همهٔ فایل‌ها را در یک مسیر محلی کوتاه مانند `C:\Bloodroid` از حالت فشرده خارج کنید. در این مسیر و مسیر پروژه‌ها فقط از نویسه‌های ASCII استفاده کنید. سپس `Bloodroid Studio.exe` را اجرا کنید. |
+[دانلودها · GitHub Releases][releases] · [نصب یا ارتقا][install] · [پلتفرم‌های پشتیبانی‌شده][matrix] · [سنجش عملکرد][measured]
 
-[SHA256SUMS · 0.3.1][checksums] · [SHA256SUMS · Windows 0.2.0][win-checksums] · [کد منبع (0.3.1 tar.gz)][source]
-
-برنامه را به‌صورت دستی از طریق [GitHub Releases][releases] به‌روز کنید. نسخهٔ 0.3.1 برای Ubuntu و macOS از استفادهٔ مجدد از مراحل ساخت تأییدشده، نمایش صفحهٔ دستگاه، استقرار بهبودیافته، پیمایش کد، پیش‌نمایش Compose و ثبت تغییرات محلی در Git پشتیبانی می‌کند. پایانهٔ Bash فقط در Linux در دسترس است. Windows تا زمانی که نسخهٔ آن از موتور جدید پروژه‌های بزرگ پشتیبانی کند، روی نسخهٔ 0.2.0 می‌ماند.
-
-**نسخه‌های پیش‌نمایش.** [برنامه‌های macOS][mac] امضای محلی (ad hoc) دارند و فرایند تأیید اپل (notarization) را طی نکرده‌اند. ممکن است Gatekeeper مانع اجرای آن‌ها شود. نسخهٔ Windows امضا ندارد و فقط در Wine آزمایش شده است. فقط نسخه‌هایی را باز کنید که به آن‌ها اعتماد دارید.
+بستهٔ منتشرشده برای سیستم خود را انتخاب و مقدار SHA-256 آن را بررسی کنید. بسته‌های موجود در هر نسخه متفاوت‌اند.
 
 ![ویرایش چیدمان XML برنامهٔ Orbit در کنار پیش‌نمایش زندهٔ آن][workspace]
 
-## پروژه‌های بزرگ · Bloodroid Studio 0.3.1
+## پروژه‌های پشتیبانی‌شده
+
+Studio اسکریپت‌های Gradle و افزونه‌های قراردادی پشتیبانی‌شده را مستقیماً می‌خواند. حتی اگر پروژه Gradle Wrapper داشته باشد، Studio می‌تواند برنامه‌های چندماژولی را بسازد. اگر ساخت به‌دلیل افزونه‌ای پشتیبانی‌نشده یا کاری سفارشی متوقف شد، کارهای لازم Gradle را بیرون از Studio اجرا کنید.
+
+در پروژه‌های بدون اسکریپت Gradle، فایل [`bloodforge.toml`][config] را در پوشهٔ اصلی پروژه قرار دهید.
+
+[راهنمای ساخت][build] · [Maven][deps] · [گونه‌های ساخت (APK / AAB)][variants] · [C/C++][ndk] · [آزمون‌ها و لینت][checks]
+
+[خواندن مدل پروژه · میانه · 4 vCPU · n=9][measured]<br>
+AntennaPod **22.175 ms** · Now in Android **23.623 ms** · Thunderbird **117.663 ms**
+
+## اولین برنامهٔ خود را اجرا کنید
+
+1. برای ساخت برنامهٔ زمان‌سنج با Java یا Kotlin در یک پوشهٔ خالی، **New project** را انتخاب کنید. برای کار در پوشه‌ای که از قبل وجود دارد، **Open project** را انتخاب کنید.
+2. بخش **Manage tools** یا **Studio setup** را باز کنید. **Java & XML** یا **Kotlin & XML** را انتخاب کنید و فهرست ابزارهای نصب‌نشده و شرایط استفاده از SDK را بررسی کنید. برای اتصال به دستگاه‌ها از ADB استفاده می‌شود. برای ساخت برنامه به [JDK و Android SDK][setup] هم نیاز دارید.
+3. فایل `app/src/main/res/layout/activity_main.xml` را ویرایش کنید. [پیش‌نمایش][preview] نشان می‌دهد که چیدمان در Android تقریباً چگونه به نظر می‌رسد. نتیجه را روی یک دستگاه بررسی کنید.
+4. گزینهٔ **Build** را انتخاب کنید. فقط به پروژه‌هایی اعتماد کنید که خودتان بررسی کرده‌اید. اسکریپت‌های ساخت می‌توانند با سطح دسترسی شما فرمان اجرا کنند. فایل APK امضاشدهٔ نسخهٔ اشکال‌زدایی را در پوشهٔ <span dir="ltr">`app/build/outputs/apk/debug/`</span> پیدا می‌کنید.
+5. اشکال‌زدایی از طریق USB را فعال کنید و به رایانه‌ای مطمئن اجازهٔ اتصال بدهید، یا یک دستگاه مجازی راه‌اندازی کنید. دستگاه مقصد را مشخص کنید و **Run** را بزنید. برای دیدن گزارش‌ها از **Logcat** و برای تعیین نقاط توقف در کد Java از **Debug** استفاده کنید.
+
+[میان‌برهای ویرایشگر][editor] · [راه‌اندازی اتصال USB][usb] · [دستگاه‌ها و اشکال‌زدایی][devices]
+
+## ساخت و آزمایش Studio
+
+روی Linux x86-64 ابزارهای Git، <span dir="ltr">Node.js 22.12+</span>، npm، Clang و LLVM 18، GNU coreutils، awk، یک پیونددهنده و ابزارهای استاندارد ساخت را نصب کنید. از محیط دسکتاپ گرافیکی مجهز به کتابخانه‌های Electron و پشتیبانی از محیط ایزولهٔ Chromium استفاده کنید. هنگام ساخت، [نسخهٔ مشخص‌شدهٔ زنجیره‌ابزار Anomaly Blood 0.0.30][blood] دانلود می‌شود، مگر اینکه `ANOMALY_BLOOD_ROOT` به نسخهٔ استخراج‌شدهٔ همان انتشار اشاره کند.
+
+<div dir="ltr">
+
+```sh
+npm ci
+sh packaging/toolchain.sh
+npm run build:native
+npm run check:native
+npm start
+```
+
+</div>
+
+پس از بستن Studio، آزمایش‌ها را از پوشهٔ ریشهٔ مخزن اجرا کنید.
+
+<div dir="ltr">
+
+```sh
+npm test
+npm run test:desktop
+```
+
+</div>
+
+[پیش‌نیازهای آزمون][tests] · [معماری و بسته‌بندی برنامهٔ دسکتاپ][desktop] · [مسیریاب بومی][router]
+
+## نسخه‌های پیشین
+
+### بیلدهای سریع‌تر · [Bloodroid Studio 0.3.2][release-032]
+
+برنامه‌های Kotlin و Java در نسخهٔ 0.3.2 سریع‌تر ساخته می‌شوند. Kotlin به‌صورت افزایشی در یک دستیار ساختِ کوتاه‌عمر کامپایل می‌شود که با پایان ساخت بسته می‌شود، منابع با aapt2 پیوند می‌خورند، فایل‌های ساخت Gradle به‌طور بومی خوانده می‌شوند و برنامه‌های چندماژوله بدون Gradle ساخته می‌شوند.
+
+| اندازه‌گیری | 0.3.1 | 0.3.2 |
+| --- | ---: | ---: |
+| برنامهٔ Kotlin: ساخت دوباره پس از ویرایش کد | 5.43 s | 4.03 s |
+| برنامهٔ Kotlin: ساخت پاک | 5.41 s | 4.32 s |
+| برنامهٔ Kotlin: نخستین ساخت | 9.21 s | 8.39 s |
+| برنامهٔ Kotlin: نخستین ساخت بدون آرشیو کلاس‌های کامپایلر | 9.21 s | 9.89 s |
+| برنامهٔ Java: ساخت دوباره پس از ویرایش کد | 1.37 s | 1.16 s |
+| برنامهٔ Kotlin: ساخت دوباره پس از ویرایش XML | 914 ms | 403 ms |
+| ساخت بدون هیچ تغییری | 99 ms | 13 ms |
+| اوج حافظهٔ ابزارهای ساخت (ویرایش Kotlin) | 270 MiB | 246 MiB |
+| حافظه در حالت بیکار با یک پروژهٔ باز | 238.5 MiB | 238.7 MiB |
+| ابزارهای ساختی که پس از ساخت در حافظه می‌مانند | هیچ | هیچ |
+
+همان ساخت‌ها با محدودیت 2 هستهٔ پردازنده و 4 GiB حافظه:
+
+| اندازه‌گیری | 0.3.1 | 0.3.2 |
+| --- | ---: | ---: |
+| برنامهٔ Kotlin: ساخت دوباره پس از ویرایش کد | 5.72 s | 4.03 s |
+| برنامهٔ Kotlin: ساخت پاک | 5.78 s | 4.38 s |
+| برنامهٔ Kotlin: نخستین ساخت | 10.40 s | 9.20 s |
+| برنامهٔ Kotlin: نخستین ساخت بدون آرشیو کلاس‌های کامپایلر | 10.40 s | 10.59 s |
+| برنامهٔ Java: ساخت دوباره پس از ویرایش کد | 1.42 s | 1.23 s |
+| برنامهٔ Kotlin: ساخت دوباره پس از ویرایش XML | 904 ms | 405 ms |
+| ساخت بدون هیچ تغییری | 97 ms | 13 ms |
+| اوج حافظهٔ ابزارهای ساخت (ویرایش Kotlin) | 284 MiB | 245 MiB |
+| حافظه در حالت بیکار با یک پروژهٔ باز | 238.9 MiB | 239.5 MiB |
+| ابزارهای ساختی که پس از ساخت در حافظه می‌مانند | هیچ | هیچ |
+
+میانگین پنج دورِ یک‌درمیان روی یک ماشین مجازی Linux با چهار هسته، با برنامه‌های نمونهٔ تولیدشده. نسخهٔ 0.2.0 برای Windows این تغییرات را ندارد. [روش آزمون و نتایج][perf] · 2027-01-01
+
+پس از به‌روزرسانی Studio، JDK یا Kotlin، آرشیو کلاس‌های کامپایلر زمانی دوباره در دسترس است که بخش راه‌اندازی یک مؤلفه نصب کند. بدون آرشیو، نخستین ساخت پروژهٔ جدید Kotlin کندتر است. اندازه‌گیری‌ها با برنامه‌های نمونهٔ کوچک در Linux انجام شدند.
+
+همچنین تازه: پنل زندهٔ Logcat، دیباگر بومی برای Kotlin و Java، و استقراری که نسخهٔ نصب‌شده را بررسی می‌کند و فقط یک بار نصب می‌کند.
+
+### پروژه‌های بزرگ · Bloodroid Studio 0.3.1
 
 اکنون پروژه‌ها با هر اندازه‌ای باز می‌شوند. محدودیت 10,000 فایل برداشته شده است. Studio نمایه را روی دیسک ذخیره می‌کند، فقط فایل‌های تغییرکرده را دوباره می‌خواند و هم‌زمان با ویرایش شما در پس‌زمینه نمایه‌سازی می‌کند.
 
@@ -41,7 +126,7 @@
 
 اندازه‌گیری روی یک ماشین مجازی Linux با چهار هسته انجام شده است. پروژهٔ 100,000 فایلی ساختگی است. نسخهٔ 0.2.0 برای Windows این موتور را ندارد. [روش آزمون و نتایج][perf]
 
-## سنجش عملکرد · Bloodroid Studio 0.2.0
+### سنجش عملکرد · Bloodroid Studio 0.2.0
 
 برنامهٔ کوچک Orbit را که به زبان Java نوشته شده است، به‌ترتیب در Bloodroid Studio 0.2.0 و Android Studio Rabbit 3 (2026.2.3 Patch 1) باز کردیم. هر محیط توسعه را جداگانه روی همان ماشین مجازی Ubuntu 24.04 x64 اجرا کردیم. هر عدد میانهٔ سه بار اندازه‌گیری است، به‌جز حجم پس از استخراج که فقط یک بار اندازه گرفتیم.
 
@@ -64,56 +149,24 @@
 
 [روش آزمون و نتایج][perf] · [داده‌های خام (JSON)][data] · [راستی‌آزمایی و محدودیت‌ها][verification]
 
-## اولین برنامهٔ خود را اجرا کنید
-
-1. برای ساخت برنامهٔ زمان‌سنج با Java یا Kotlin در یک پوشهٔ خالی، **New project** را انتخاب کنید. برای کار در پوشه‌ای که از قبل وجود دارد، **Open project** را انتخاب کنید.
-2. بخش **Manage tools** یا **Studio setup** را باز کنید. **Java & XML** یا **Kotlin & XML** را انتخاب کنید و فهرست ابزارهای نصب‌نشده و شرایط استفاده از SDK را بررسی کنید. برای اتصال به دستگاه‌ها از ADB استفاده می‌شود. برای ساخت برنامه به [JDK و Android SDK][setup] هم نیاز دارید.
-3. فایل `app/src/main/res/layout/activity_main.xml` را ویرایش کنید. [پیش‌نمایش][preview] نشان می‌دهد که چیدمان در Android تقریباً چگونه به نظر می‌رسد. نتیجه را روی یک دستگاه بررسی کنید.
-4. گزینهٔ **Build** را انتخاب کنید. فقط به پروژه‌هایی اعتماد کنید که خودتان بررسی کرده‌اید. اسکریپت‌های ساخت می‌توانند با سطح دسترسی شما فرمان اجرا کنند. فایل APK امضاشدهٔ نسخهٔ اشکال‌زدایی را در پوشهٔ <span dir="ltr">`app/build/outputs/apk/debug/`</span> پیدا می‌کنید.
-5. اشکال‌زدایی از طریق USB را فعال کنید و به رایانه‌ای مطمئن اجازهٔ اتصال بدهید، یا یک دستگاه مجازی راه‌اندازی کنید. دستگاه مقصد را مشخص کنید و **Run** را بزنید. برای دیدن گزارش‌ها از **Logcat** و برای تعیین نقاط توقف در کد Java از **Debug** استفاده کنید.
-
-[میان‌برهای ویرایشگر][editor] · [راه‌اندازی اتصال USB][usb] · [دستگاه‌ها و اشکال‌زدایی][devices]
-
-## پروژه‌های پشتیبانی‌شده
-
-- **ساخت مستقیم** با [ابزار ساخت Blood][build] برای پروژه‌های تک‌ماژولی است که Studio با اسکریپت‌های استاندارد ایجاد می‌کند. این ابزار از فایل‌های JAR محلی حاوی کلاس‌ها و [برخی وابستگی‌های Maven Central][deps] پشتیبانی می‌کند.
-- اگر پروژه دارای Gradle Wrapper باشد، **Gradle** اولویت دارد. برای ساخت سفارشی بدون Wrapper، گزینهٔ **Gradle compatibility** را نصب کنید. با اجرای فرمان <span dir="ltr">`:app:assembleDebug`</span>، نرم‌افزار Studio به دنبال فایل APK استاندارد اشکال‌زدایی می‌گردد. اگر از ماژول‌ها یا گونه‌های محصول دیگری استفاده می‌کنید یا نام فایل‌های خروجی را تغییر داده‌اید، ممکن است به فرایند ساخت جداگانه‌ای با Gradle نیاز داشته باشید.
-
-## ساخت و آزمایش Studio
-
-روی Linux x86-64 ابزارهای Git، <span dir="ltr">Node.js 22.12+</span>، npm، Clang و LLVM 18، GNU coreutils، awk، یک پیونددهنده و ابزارهای استاندارد ساخت را نصب کنید. از محیط دسکتاپ گرافیکی مجهز به کتابخانه‌های Electron و پشتیبانی از محیط ایزولهٔ Chromium استفاده کنید. هنگام ساخت، [نسخهٔ مشخص‌شدهٔ زنجیره‌ابزار Blood][blood] دانلود می‌شود، مگر اینکه `BLOOD_ROOT` به نسخهٔ محلی همان کد اشاره کند.
-
-<div dir="ltr">
-
-```sh
-npm ci
-npm run build:native
-npm start
-```
-
 </div>
 
-پس از بستن Studio، آزمایش‌ها را از پوشهٔ ریشهٔ مخزن اجرا کنید.
+## مجوز
 
-<div dir="ltr">
-
-```sh
-npm test
-npm run test:desktop
-```
-
-</div>
-
-[پیش‌نیازهای آزمون][tests] · [معماری و بسته‌بندی برنامهٔ دسکتاپ][desktop] · [مسیریاب بومی][router]
-
-</div>
+Bloodroid Studio تحت [Apache License 2.0][license] منتشر می‌شود. بسته‌ها شامل [اعلان‌های اشخاص ثالث][notices] هستند. می‌خواهید کمک کنید؟ [راهنمای مشارکت][contributing] را بخوانید.
 
 [en]: ../../README.md
 [languages]: ../languages.md
+[matrix]: ../support.md
+[measured]: ../../perf/README.md#v040
+[variants]: ../release-builds.md
+[ndk]: ../native-builds.md
+[checks]: ../tests.md
+[config]: ../bloodforge.md
 [install]: ../installer.md
-[mac]: ../../packaging/macos/README.md
 [workspace]: ../workspace.png
 [indexing]: ../images/large-project/editing-while-indexing.png
+[release-032]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/tag/v0.3.2
 [perf]: ../../perf/README.md
 [data]: ../../perf/orbit.json
 [verification]: ../verification.md
@@ -124,15 +177,13 @@ npm run test:desktop
 [devices]: ../devices.md
 [build]: ../android-build.md
 [deps]: ../dependencies.md
-[blood]: https://github.com/jkindrix/blood/tree/3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2
+[blood]: https://github.com/anomalyco/blood/releases/tag/v0.0.30
 [tests]: ../../tests/README.md
 [desktop]: ../electron.md
 [router]: ../../native/router.blood
-[ubuntu]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/bloodroid-studio_0.3.1_amd64.deb
-[mac-arm]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/Bloodroid-Studio-0.3.1-arm64.tar.xz
-[mac-intel]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/Bloodroid-Studio-0.3.1-x64.tar.xz
-[windows]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.2.0/Bloodroid-Studio-0.2.0-windows-x64.7z
-[checksums]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/SHA256SUMS
-[source]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.3.1/bloodroid-studio-0.3.1-source.tar.gz
 [releases]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases
-[win-checksums]: https://github.com/mohakchakraborty2004/bloodroid-studio/releases/download/v0.2.0/SHA256SUMS
+[coffee]: https://buymeacoffee.com/cmohak2004z
+[discord]: https://discord.gg/nXWTCq6Fkk
+[license]: ../../LICENSE
+[notices]: ../../THIRD_PARTY_NOTICES.md
+[contributing]: ../../CONTRIBUTING.md

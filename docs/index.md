@@ -8,13 +8,12 @@ and the private window session directory in `BS_SESSION`.
 
 ## Build and verify
 
-Use `./build.sh` in the integrated checkout. To rebuild only the worker
-on Linux x86-64, use the project's pinned upstream Blood checkout.
+Follow the [Linux build guide](electron.md) to verify Anomaly Blood v0.0.30.
+To rebuild and measure just the analysis worker, run these commands from
+the repository root.
 
 ```sh
-export BLOOD_ROOT=/path/to/blood
-mkdir -p build
-perf/native.sh "$BLOOD_ROOT" native/analysis.blood build/analysis
+sh build.sh analysis
 node --test native/analysis.test.cjs
 wc -c build/analysis
 RUNS=31 node perf/bench.cjs build/analysis

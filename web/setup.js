@@ -1,13 +1,25 @@
 const mac = window.bloodroid?.platform==='darwin'
+const windows = window.bloodroid?.platform==='win32'
 const components = {
   java: ['J', 'Java & XML', 'Direct APK builds', 'Build Java apps locally. Studio reuses your installed JDK and Android tools.'],
   kotlin: ['K', 'Kotlin & XML', 'Direct APK builds', 'Build Kotlin apps locally. Studio shares the Java tools and adds the Kotlin compiler and runtime.'],
-  gradle: ['G', 'Gradle compatibility', 'Optional · Gradle 8.9 and API 35', 'For projects that need the Android Gradle plugin. Gradle can fetch additional dependencies when building a trusted project.'],
+  processors: ['P', 'Annotation processing', 'Optional · KSP and kapt', 'For projects that use Room, Hilt, Moshi or other annotation processors. Adds KSP and kapt for the Kotlin compiler Studio installs.'],
+  native: ['C', 'Native code', 'Optional · NDK and CMake', 'For projects with C or C++ code. Installs the exact NDK and CMake versions the open project asks for. The NDK needs about 3 GB of disk space once unpacked.'],
   guest: ['9', 'Virtual device', 'Android 9 · x86_64', 'Download the 966 MB Android-x86 9.0-r2 image from SourceForge. Allow 4 GiB of free disk space and 4 GiB of RAM. Start it from Devices after setup. Use this older Android version only for isolated tests. All device changes are discarded on stop.'],
   adb: ['›_', 'Android Platform Tools', 'USB debugging · ADB', 'Review Google’s terms to download Platform Tools 37.0.3 (about 10–17 MB). Studio verifies the archive and tests ADB before installing it for your account. No JDK or Gradle required.']
 }
 
 if (mac) delete components.guest
+if (windows) {
+  for (const key of Object.keys(components)) {
+    if (!['java','kotlin','adb'].includes(key)) delete components[key]
+  }
+  components.adb[3] = 'Choose your trusted Android platform-tools folder. Studio runs adb.exe version before saving the folder. No JDK or build tools required.'
+  components.java[3] = 'Choose your trusted JDK 17 folder, then your Android SDK folder with platform 35 and stable Build Tools. Studio saves these locations for your account.'
+  components.kotlin[3] = 'Install the Kotlin compiler and runtime. Set up the JDK and Android SDK first.'
+}
+
+const localFolder = key => windows && (key==='java' || key==='adb')
 
 export function createSetup({$,api,node,button,onChange}) {
   const dialog = $('setup'), review = $('review'), list = $('components')
@@ -25,6 +37,12 @@ export function createSetup({$,api,node,button,onChange}) {
     const current = job.component===key
     if (job.active && current) {
       item.append(node('span','Installing…','state'))
+    } else if (localFolder(key)) {
+      if (ready) item.append(node('span','Ready','state ready'))
+      const label = key==='adb'?'Change folder':'Change folders'
+      const choose = button(ready?label:'Set up',()=>short?open(key):confirm(key))
+      choose.dataset.setup = key
+      item.append(choose)
     } else if (!ready && !(key==='guest' && state.guest)) {
       const install = button(current && job.ok===false?'Retry':'Set up',()=>short?open(key):confirm(key))
       install.setAttribute('aria-label',install.textContent+' '+name)
@@ -47,7 +65,8 @@ export function createSetup({$,api,node,button,onChange}) {
     }
   }
   function showJob(value) {
-    job = value
+    // A previous installation may have recorded a component no longer offered.
+    job = Object.hasOwn(components,value.component) ? value : {}
     $('job').hidden = !job.component || !review.hidden
     $('openSetup').classList.toggle('installing',!!job.active)
     $('abort').hidden = $('jobProgress').hidden = !job.active
@@ -90,16 +109,18 @@ export function createSetup({$,api,node,button,onChange}) {
     review.hidden = false
     error()
     const actions = node('div','','actions')
-    const reviewTerms = key==='adb' || state[key+'NeedsSDK']
+    const local = localFolder(key)
+    const reviewTerms = !local && (key==='adb' || state[key+'NeedsSDK'])
     const plan = state[key+'Plan'], size = state[key+'MB']
     const next = button(key==='adb'?'Fetch terms':reviewTerms?'Fetch agreements':'Download & install',proceed,'primary')
     actions.append(button('Back',back,'secondary'),next)
     review.replaceChildren(node('h3',name),node('p',description),actions)
     if (plan) actions.before(node('p',plan+(size?' · up to '+size+' MB':''),'download-plan'))
-    if (plan || key==='gradle') {
-      actions.before(node('p','Studio verifies downloads from Google, Maven Central, GitHub or Gradle and saves them for your account.'))
+    if (plan) {
+      actions.before(node('p','Studio verifies downloads from Google, Maven Central or GitHub and saves them for your account.'))
     }
-    const request = {component:key,network:true}
+    if (local) next.textContent = key==='adb'?'Choose folder':'Choose folders'
+    const request = local ? {component:key} : {component:key,network:true}
     async function proceed() {
       next.disabled = true
       error()
@@ -152,7 +173,7 @@ export function createSetup({$,api,node,button,onChange}) {
       showJob(progress)
       draw()
       if (job.active) poll()
-      else if (key && (key==='adb' || !state[key])) confirm(key)
+      else if (Object.hasOwn(components,key) && (key==='adb' || localFolder(key) || !state[key])) confirm(key)
     } catch (e) {
       list.replaceChildren(button('Retry',()=>open(key)))
       error(e.message)

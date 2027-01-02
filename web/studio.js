@@ -12,6 +12,7 @@ import {openMirror} from './mirror.js'
 const $ = id => document.getElementById(id)
 const all = selector => document.querySelectorAll(selector)
 const mac = window.bloodroid?.platform==='darwin'
+const windows = window.bloodroid?.platform==='win32'
 const basename = path => path.split('/').at(-1)
 const ext = path => path.split('.').at(-1)
 // Resource folder below res/: [, kind, qualifier], such as values-night → values, -night.
@@ -26,8 +27,8 @@ let index = {symbols:[],diagnostics:[]}, inventory = {devices:[],avds:[],errors:
 let toastTimer, searchTimer, analysisTimer, generation = 0, lookup = 0, scan = 0
 // A project beyond the listing limit is browsed one folder at a time.
 let folders = new Map(), listed = new Set(), paths = new Set()
-let logs = {}, debugTimer, debugEpoch = 0, debugQueue = Promise.resolve(), debugging
-let applyOnSave, applyQueued
+let logs = {}
+let applyOnSave, applyQueued, model
 
 function node(tag, text = '', cls = '') {
   const el = document.createElement(tag)
@@ -79,7 +80,9 @@ const editor = createEditor($('editor'), {
     $('position').textContent = line+' : '+column
     if (current) Object.assign(current,{line,column})
   },
-  onSave() { save([current]) }
+  onSave() { save([current]) },
+  onBreakpoint(line,menu,rect) { debugSession.toggle(line,menu,rect) },
+  onLines(start,removed,added) { debugSession.shifted(start,removed,added) }
 })
 function requestTrust(callback) {
   if (trusted || compilerTrusted) return callback()
@@ -93,7 +96,7 @@ function requestTrust(callback) {
 const intelligence = createIntelligence({
   editor,api,tabs,getCurrent:()=>current,getProject:()=>project,openFile,drawTabs,
   problems,preview,analyze,status,warn,isTrusted:()=>!!(trusted || compilerTrusted),requestTrust,
-  isBuilding:()=>building
+  isBuilding:()=>building,lint:path=>lintProblems(path)
 })
 $('codeActions').onclick = () => intelligence.action('actions')
 const terminal = createTerminal({node,button,warn,getProject:()=>project})
@@ -119,7 +122,7 @@ async function analyze(file) {
   if (panel === 'Symbols') drawList()
 }
 function problems() {
-  const errors = [...index.diagnostics]
+  const errors = [...index.diagnostics,...lintProblems()]
   for (const file of tabs.values()) {
     for (const d of intelligence.diagnostics(file.path) || []) errors.push({...d,path:file.path})
   }
@@ -168,6 +171,68 @@ function indexing(pending) {
   const total = pending.total > pending.files ? ' / '+pending.total.toLocaleString('en-US') : ''
   el.textContent = pending.phase === 'link' ? 'Indexing · linking resources' : 'Indexing · '+files+total+' files'
 }
+// How Studio knows this project's modules: it reads the build files itself.
+// A project whose build logic it cannot follow is listed with the reason.
+const buildFile = path => path === 'bloodforge.toml' ||
+  (paths.has('bloodforge.toml') && /\.(properties|json)$/.test(path)) ||
+  /(^|\/)(settings\.gradle|build\.gradle|gradle\.properties)(\.kts)?$|\.versions\.toml$|(^|\/)(buildSrc|build-logic)\//.test(path)
+function modelDetails() {
+  const lines = [model.summary,'',model.native+' read natively'+(model.unread ? ' · '+model.unread+' cannot be built' : ''),'']
+  for (const p of model.projects) {
+    const how = p.status === 'native' ? 'Read natively' : 'Cannot be built: '+p.reason
+    lines.push((p.path === ':' ? ': (root)' : p.path)+' — '+how)
+  }
+  return lines.join('\n')
+}
+// The build variant. Without a choice Studio builds the project's default one.
+const variantKey = () => 'bloodroid.variant:'+project?.root
+const variants = () => model?.variants?.list || []
+function chosenVariant() {
+  const name = $('variant').value
+  return variants().find(v => v.name === name)
+}
+function drawVariants() {
+  const list = variants(), el = $('variant')
+  $('variantBox').hidden = list.length < 2
+  let saved
+  try { saved = localStorage.getItem(variantKey()) } catch { /* private mode */ }
+  el.replaceChildren(...list.map(v => {
+    const option = node('option',v.name)
+    option.value = v.name
+    return option
+  }))
+  el.value = list.some(v => v.name === saved) ? saved : model?.variants?.default || ''
+}
+$('variant').onchange = () => {
+  const name = $('variant').value
+  try {
+    if (name === model?.variants?.default) localStorage.removeItem(variantKey())
+    else localStorage.setItem(variantKey(),name)
+  } catch { /* private mode */ }
+  status('Build variant: '+name)
+  if (tool === 'Build') showTool('Build')
+}
+function drawModel() {
+  drawVariants()
+  const el = $('model')
+  el.hidden = !model
+  if (!model) return
+  el.textContent = model.summary
+  el.title = model.summary+'\n'+model.native+' read natively'+(model.unread ? ', '+model.unread+' cannot be built' : '')+'\nClick for details.'
+  el.classList.toggle('pending',model.state !== 'native')
+}
+async function refreshModel() {
+  const key = project.key
+  const next = await api('model').catch(() => null)
+  if (key !== project.key) return
+  model = next?.ok ? next : null
+  drawModel()
+}
+$('model').onclick = () => {
+  if (!model) return
+  logs.Build = modelDetails()
+  showTool('Build')
+}
 async function openFile(path, line, column, length) {
   const id = ++generation
   $('editor').inert = false
@@ -188,12 +253,13 @@ async function openFile(path, line, column, length) {
     if (current) current.view = editor.getViewState()
     current = file
     editor.setText(file.text,path,file.view)
+    debugSession.opened()
     intelligence.changed(file)
     if (file.info) editor.setAnalysis(file.info)
     analyze(file)
     preview()
   }
-  if (line) editor.goTo(line,column,column+(length || 0))
+  if (line) editor.goTo(line,column || 1,(column || 1)+(length || 0))
   if (layouts().includes(path)) {
     layout = path
     $('layout').value = path
@@ -292,7 +358,11 @@ async function saveBatch(key,files) {
   return count
 }
 async function save(files) {
-  if (await saveAll(files)) applySaved()
+  const edited = (files || modified()).some(file => file && dirty(file) && buildFile(file.path))
+  if (await saveAll(files)) {
+    if (edited) refreshModel()
+    applySaved()
+  }
 }
 window.addEventListener('beforeunload',event => {
   if (modified().length) { event.preventDefault(); event.returnValue = true }
@@ -649,25 +719,29 @@ async function loadProject(info) {
   ++scan
   indexing()
   clearTimeout(analysisTimer)
-  stopDebugPolling()
   wireless.close()
   profiler.reset()
   endScreen()
   project = info
   paths = new Set(info.files || [])
+  debugSession.reset()
   folders = new Map()
   listed = new Set()
   $('home').hidden = !!info.root
   document.body.classList.toggle('starting',!info.root)
   if (!info.root) return setup.welcome()
   refreshDevices()
-  trusted = compilerTrusted = debugging = false
+  trusted = compilerTrusted = false
+  model = null
+  drawModel()
   setApplyOnSave(false)
   tabs.clear()
   resources.clear(); parsedValues.clear(); resourceStamps.clear(); qualifiedReady = false
   folded.clear()
   layout = null
   logs = {}
+  lintFound = new Map()
+  tests?.reset()
   index = {symbols:[],diagnostics:[]}
   blank()
   drawTabs()
@@ -685,10 +759,48 @@ async function loadProject(info) {
   if (project.key !== info.key) return
   if (first) await openFile(first)
   status('Ready')
+  refreshModel()
 }
 let screenSession, bootTimer, deviceQuery = 0
 const profiler = createProfiler({api,node,button,warn,getSerial:()=>$('device').value})
 const wireless = createWireless({api,refreshDevices})
+// The debugger is loaded the first time it is used. A project with saved
+// breakpoints uses it at once, so the gutter shows them.
+let debugCore = null, debugLoad = null
+const debugSaved = () => {
+  try { return JSON.parse(localStorage.getItem('bloodroid.debug:' + project?.root) || '{}').items?.length > 0 }
+  catch { return false }
+}
+const debugReady = () => debugLoad ||= import('./debugger.js').then(m => {
+  debugCore = m.createDebugger({
+    api,node,button,icon,warn,status,editor,openFile,tabs,execute,
+    getProject:()=>project,getCurrent:()=>current,getPaths:()=>paths,
+    reveal:()=>{ if (tool !== 'Debug') showTool('Debug') },onEnd:applyHeld
+  })
+  debugCore.reset()
+  return debugCore
+})
+const debugSession = {
+  active:() => !!debugCore?.active(),
+  key:e => !!debugCore?.key(e),
+  end:result => debugCore?.end(result),
+  begin:async () => (await debugReady()).begin(),
+  shifted:(...a) => debugCore?.shifted(...a),
+  toggle:(...a) => debugReady().then(d => d.toggle(...a)),
+  mount(output) {
+    if (debugCore) return debugCore.mount(output)
+    debugReady().then(d => { if (tool === 'Debug' && output.isConnected) d.mount(output) })
+  },
+  reset() {
+    if (debugCore) debugCore.reset()
+    else if (debugSaved()) debugReady()
+  },
+  opened() {
+    if (debugCore) return debugCore.opened()
+    editor.setBreakpoints(new Map(), /\.(kt|java)$/.test(current?.path || ''))
+    if (debugSaved()) debugReady().then(d => d.opened())
+  }
+}
 function endScreen() {
   screenSession?.close()
   screenSession = null
@@ -723,7 +835,11 @@ document.addEventListener('visibilitychange',()=>{
 })
 // Files changed by other programs are picked up when the window returns.
 // Unchanged files are verified by their stamps and never read again.
-window.addEventListener('focus',() => { if (project?.root && $('indexing').hidden) reindex().catch(warn) })
+window.addEventListener('focus',() => {
+  if (!project?.root) return
+  if ($('indexing').hidden) reindex().catch(warn)
+  refreshModel()
+})
 async function refreshDevices() {
   const id = ++deviceQuery
   clearTimeout(bootTimer)
@@ -762,9 +878,92 @@ async function refreshDevices() {
   if (screenSession && screenSession.serial!==$('device').value) endScreen()
   if (tool==='Profiler' && selected!==selector.value) showTool(tool)
   if (tool === 'Devices') showTool(tool)
+  if (tool === 'Logcat') logcat?.refresh()
+}
+// Logcat is loaded when its panel is first opened. Until then it costs
+// nothing, and its stream runs only while the panel is on screen.
+let logcat, logcatLoading
+// The same goes for the tests of the project. Lint problems stay listed until
+// the next check of their module or an edit of the file.
+let tests, testsLoading, lintFound = new Map()
+let stackNames, stackListed
+const canOpenFrame = (file,type) => !!project && (project.partial || stackFiles(file,type).length>0)
+function stackFiles(file, type) {
+  // Source files by name, rebuilt when the project listing changes.
+  if (stackListed !== project.files) {
+    stackListed = project.files
+    stackNames = new Map()
+    for (const p of project.files) {
+      if (!/\.(kt|kts|java)$/.test(p)) continue
+      const name = basename(p)
+      if (!stackNames.has(name)) stackNames.set(name,[])
+      stackNames.get(name).push(p)
+    }
+  }
+  const dir = type.split('.').slice(0,-1).filter(p=>/^[a-z_]/.test(p)).join('/')
+  const hits = stackNames.get(file) || []
+  return hits.filter(p=>p.endsWith('/'+dir+'/'+file)).concat(hits)
+}
+async function openStackFrame(file, type, line) {
+  if (!project?.root) return
+  const dir = type.split('.').slice(0,-1).filter(p=>/^[a-z_]/.test(p)).join('/')
+  const guesses = project.partial ? ['java','kotlin'].map(kind=>'app/src/main/'+kind+'/'+dir+'/'+file) : []
+  for (const path of [...stackFiles(file,type),...guesses]) {
+    try { return await openFile(path,line) } catch { /* try the next place */ }
+  }
+  warn(file+' is not part of this project')
+}
+async function mountLogcat(output) {
+  if (!logcat) {
+    logcatLoading ??= (async()=>{
+      const style = node('link')
+      style.rel = 'stylesheet'
+      style.href = '/logcat.css'
+      document.head.append(style)
+      const {createLogcat} = await import('./logcat.js')
+      logcat = createLogcat({api,node,button,warn,getProject:()=>project,getSerial:()=>$('device').value,
+        getDevices:()=>inventory.devices,openFrame:openStackFrame,canOpen:canOpenFrame})
+    })()
+    await logcatLoading
+  }
+  if (tool === 'Logcat' && !output.querySelector('.logcat')) logcat.mount(output)
+}
+async function mountTests(output) {
+  if (!tests) {
+    testsLoading ??= (async()=>{
+      const style = node('link')
+      style.rel = 'stylesheet'
+      style.href = '/tests.css'
+      document.head.append(style)
+      const {createTests} = await import('./tests.js')
+      tests = createTests({api,node,button,icon,warn,status,getProject:()=>project,getSerial:()=>$('device').value,
+        trust:go=>trusted ? go() : trustBuild('Trust & run',go),save:()=>saveAll(),openFile,openFrame:openStackFrame,
+        canOpen:canOpenFrame,onIssues:lintReport})
+    })()
+    await testsLoading
+  }
+  if (tool === 'Tests' && !output.querySelector('.tests')) tests.mount(output)
+}
+function lintReport(module,issues) {
+  lintFound.set(module,issues.filter(i=>i.file).map(i=>({path:i.file,line:i.line || 1,column:i.column || 1,
+    severity:/error|fatal/i.test(i.severity) ? 'error' : 'warning',message:i.message+' ['+i.id+']',text:tabs.get(i.file)?.saved})))
+  problems()
+  intelligence.refresh()
+}
+function lintProblems(path) {
+  const found = [...lintFound.values()].flat().filter(i=>!path || i.path === path)
+  // Lines move when a checked file is edited.
+  return found.filter(i=>{
+    const file = tabs.get(i.path)
+    if (!file) return true
+    i.text ??= file.saved
+    return file.text === i.text
+  })
 }
 function showTool(name) {
   if (tool === 'Profiler') profiler.reset()
+  if (tool === 'Logcat') logcat?.unmount($('output'))
+  if (tool === 'Tests') tests?.unmount($('output'))
   tool = name
   const output = $('output')
   output.hidden = !tool
@@ -775,13 +974,16 @@ function showTool(name) {
   if (tool === 'Terminal') return terminal.mount(output)
   if (tool === 'Problems') return problems()
   if (tool === 'Profiler') return profiler.mount(output)
+  if (tool === 'Logcat') return mountLogcat(output).catch(warn)
+  if (tool === 'Tests') return mountTests(output).catch(warn)
+  if (tool === 'Debug') return debugSession.mount(output)
   const actions = node('div','','actions')
   output.append(actions)
   if (tool === 'Devices') {
     actions.append(button('Refresh devices',refreshDevices,inventory.adbError?'secondary':'primary'))
     actions.append(button('Wireless debugging',()=>wireless.open($('device').value),'secondary'))
     const vm = inventory.virtual, state = vm?.state
-    if (mac) {
+    if (mac || windows) {
       actions.append(button('Studio setup',()=>setup.open(),'secondary'))
     } else if (state==='starting' || state==='ready') {
       actions.append(button('Stop virtual device',()=>virtual('stop'),'secondary'))
@@ -807,7 +1009,7 @@ function showTool(name) {
     if (inventory.avdHint) output.append(hint(inventory.avdHint))
     if (inventory.emulatorPath) output.append(node('div','Emulator · '+inventory.emulatorPath,'adb-path'))
     if (inventory.adbError) {
-      actions.append(button(inventory.adbPath?'Repair Platform Tools':'Install Platform Tools',()=>setup.open('adb'),'primary'))
+      actions.append(button(windows?'Choose Platform Tools':inventory.adbPath?'Repair Platform Tools':'Install Platform Tools',()=>setup.open('adb'),'primary'))
       output.append(hint(inventory.adbError))
     } else if (!inventory.devices.length && inventory.virtual?.state!=='starting') {
       output.append(hint('No phone detected. Unlock your phone, enable USB debugging in Developer options and reconnect with a USB data cable.'))
@@ -828,47 +1030,13 @@ function showTool(name) {
     if (inventory.adbPath) output.append(node('div','ADB · '+inventory.adbPath,'adb-path'))
     for (const msg of inventory.errors) if (msg!==inventory.adbError) output.append(hint(msg))
   }
-  if (tool === 'Logcat') actions.append(button('Read latest logs',()=>execute('logcat'),'primary'))
-  if (tool === 'Debug') {
-    for (const cmd of ['suspend','resume','threads','where','locals','step','next','cont','exit']) {
-      actions.append(button(cmd,()=>debug(cmd)))
-    }
-    actions.append(button('Breakpoint here',()=>{
-      if (!current?.path.endsWith('.java')) return warn('Place the cursor on a Java statement.')
-      const pkg = current.text.match(/\bpackage\s+([\w.]+)\s*;/)?.[1]
-      if (pkg) debug('stop at '+pkg+'.'+basename(current.path).slice(0,-5)+':'+(current.line||1))
-    }))
-  }
   if (tool === 'Build') {
     actions.append(button('Build APK',()=>execute('build')))
+    if (variants().length) actions.append(button('Build App Bundle',()=>execute('bundle'),'secondary'))
     if ($('device').value) actions.append(button('Apply changes',()=>execute('apply'),'secondary'))
     if ($('device').value) actions.append(button('View screen',viewScreen,'secondary'))
   }
   output.append(node('pre',logs[tool] || '','log'))
-}
-function stopDebugPolling() {
-  clearTimeout(debugTimer)
-  debugEpoch++
-}
-function debug(command,delay=70) {
-  stopDebugPolling()
-  const epoch = debugEpoch, projectKey = project.key
-  const next = debugQueue.then(async () => {
-    if (project.key !== projectKey || (epoch !== debugEpoch && !command)) return
-    const result = await api('debug',{command})
-    if (epoch !== debugEpoch) return
-    debugging = result.active
-    logs.Debug = result.log
-    if (tool === 'Debug') {
-      $('output').querySelector('pre').textContent = logs.Debug
-      $('output').scrollTop = $('output').scrollHeight
-    }
-    if (result.active) {
-      const visible = tool === 'Debug' && !document.hidden
-      debugTimer = setTimeout(()=>debug('',Math.min(250,delay*2)),visible ? delay : 1500)
-    } else applyHeld()
-  })
-  debugQueue = next.catch(warn)
 }
 function requestDevice() {
   showTool('Devices')
@@ -898,7 +1066,7 @@ $('applyOnSave').onclick = () => {
 // Saves made during a task or a debug session share one Apply when it ends.
 function applySaved() {
   if (!applyOnSave) return
-  if (running || debugging) {
+  if (running || debugSession.active()) {
     applyQueued = true
     if (!running) status('Saved. Studio applies it when debugging ends.')
   } else if (!$('device').value) warn('Saved. Select a connected device to apply changes.')
@@ -912,13 +1080,16 @@ function applyHeld() {
 async function missingTools() {
   const tools = await api('tools')
   const kotlin = project.partial || project.files.some(p => p.endsWith('.kt'))
-  if (!tools.gradle && (!tools.java || (kotlin && !tools.kotlin))) return kotlin ? 'kotlin' : 'java'
+  if (!tools.java || (kotlin && !tools.kotlin)) return kotlin ? 'kotlin' : 'java'
 }
 async function execute(action,avd,emulatorSerial,auto) {
   if (running) return
-  const build = ['run','debug','build','apply'].includes(action)
+  const bundle = action === 'bundle'
+  const variant = chosenVariant()
+  if (action === 'debug' && variant && !variant.debuggable) return warn(variant.name+' cannot be debugged. Select a debuggable build variant.')
+  const build = ['run','debug','build','bundle','apply'].includes(action)
   const serial = emulatorSerial || $('device').value
-  if (!serial && !['build','emulator'].includes(action)) return requestDevice()
+  if (!serial && !['build','bundle','emulator'].includes(action)) return requestDevice()
   if (mac && build && !auto) {
     const key = project.key
     const missing = await missingTools()
@@ -926,14 +1097,12 @@ async function execute(action,avd,emulatorSerial,auto) {
     if (missing) return setup.open(missing)
   }
   const buildKey = project.key
-  if (build && !trusted) return trustBuild('Trust & '+action,() => execute(action,avd))
+  if (build && !trusted) return trustBuild('Trust & '+(bundle ? 'build' : action),() => execute(action,avd))
   const emulator = ['emulator','emulator-connect','emulator-stop'].includes(action)
-  const destination = emulator ? 'Devices' : ({logcat:'Logcat',debug:'Debug'})[action] || 'Build'
-  if (['run','stop','debug','apply'].includes(action)) {
-    stopDebugPolling()
-    // Stop leaves the app closed. The others install the held saves themselves.
-    debugging = applyQueued = false
-  }
+  const destination = emulator ? 'Devices' : ({logcat:'Logcat',debug:'Debug',attach:'Debug'})[action] || 'Build'
+  const debugs = destination === 'Debug'
+  // Stop leaves the app closed. The others install the held saves themselves.
+  if (['run','stop','debug','apply'].includes(action)) applyQueued = false
   let ok = false
   // An open project dialog can switch projects during an automatic Apply.
   const relevant = () => !build || project.key === buildKey
@@ -947,15 +1116,20 @@ async function execute(action,avd,emulatorSerial,auto) {
     // An automatic Apply builds what was saved and leaves other edited tabs alone.
     if (build && !auto) await saveAll()
     if (!relevant()) return
-    status(build && serial==='@studio' && action!=='build'?'Building and deploying… First install may take several minutes.':action+' in progress…')
-    logs[destination] = build?'Building debug APK…':'Contacting Android tools…'
+    status(build && serial==='@studio' && !['build','bundle'].includes(action)?'Building and deploying… First install may take several minutes.':action+' in progress…')
+    logs[destination] = build?'Building '+(variant?.name || 'debug')+(bundle?' App Bundle…':' APK…'):'Contacting Android tools…'
+    // Breakpoints reach the session before the app runs its first line.
+    if (debugs) await debugSession.begin()
+    if (!relevant()) return
     if (visible()) showTool(destination)
     intelligence.pause()
-    const result = await api('execute',{action,serial,trust:trusted,avd,confirm:action==='emulator-stop'})
+    const result = await api('execute',{action:bundle?'build':action,serial,trust:trusted,avd,confirm:action==='emulator-stop',
+      ...(build && variant && (bundle || variant.name !== model.variants.default) && {variant:variant.name}),...(bundle && {bundle})})
     if (!relevant()) return
     ok = result.ok
     status(ok ? action+' completed' : action+' failed')
     logs[destination] = result.log
+    if (debugs) debugSession.end(result)
     if (emulator && result.ok) {
       if (action==='emulator-stop' && screenSession?.serial===serial) endScreen()
       await refreshDevices()
@@ -970,14 +1144,11 @@ async function execute(action,avd,emulatorSerial,auto) {
       const missing = await missingTools().catch(() => {})
       if (missing && relevant()) setup.open(missing)
     }
-    if (action === 'debug' && result.ok) {
-      debugging = true
-      debug('')
-    }
   } catch (error) {
     if (!relevant()) return
     status(action+' failed')
     logs[destination] = error.message
+    if (debugs) debugSession.end({ok:false,log:error.message})
   } finally {
     running = building = false
     document.body.classList.remove('busy')
@@ -1006,7 +1177,8 @@ document.addEventListener('keydown',e=>{
   else if (mod && key === 'g') $('position').click()
   else if (mod && key === 'b') execute('build')
   else if (mod && key === 'w' && current) closeTab(current)
-  else if (key === 'f5') execute('run')
+  else if (key === 'f5') execute(e.shiftKey?'debug':'run')
+  else if (debugSession.key(e)) {}
   else if (e.altKey && key === '1') showSide('Project',true)
   else if (key === 'escape') { $('menu').hidden = true; showTool(null) }
   else return

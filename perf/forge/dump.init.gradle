@@ -1,0 +1,445 @@
+// Gradle init script: registers `dumpForgeModel` on every com.android.application project.
+//
+//   ./gradlew -I dump.init.gradle :app:dumpForgeModel -PforgeVariant=demoDebug -PforgeOut=/abs/model.json
+//
+// Dumps the INPUTS of the resource/manifest pipeline for one application variant:
+// variant scalars, own res dirs / manifests (overlay order, lowest priority first) and the
+// resource-carrying dependencies of <variant>RuntimeClasspath in classpath order.
+// Needs isolated projects + configuration cache OFF (it reads other projects at execution time).
+// Run it AFTER (or together with) the process<Variant>Resources / process<Variant>MainManifest
+// tasks so that "exists" flags, generated dirs and merger.xml ground truth are populated.
+
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.attributes.Attribute
+
+if (gradle.parent != null) return   // not for included builds (build-logic etc.)
+
+// projectPath -> [variantName -> Variant object (public variant API)]
+def forgeVariants = [:]
+
+def forgeHook = { p ->
+    ['com.android.application', 'com.android.library', 'com.android.dynamic-feature', 'com.android.test',
+     'com.android.kotlin.multiplatform.library'].each { pid ->
+        p.plugins.withId(pid) {
+            try {
+                def ac = p.extensions.findByName('androidComponents')
+                if (ac != null) {
+                    ac.onVariants(ac.selector().all()) { v ->
+                        def m = forgeVariants[p.path]
+                        if (m == null) { m = [:]; forgeVariants[p.path] = m }
+                        m[v.name] = v
+                    }
+                }
+            } catch (Throwable t) {
+                p.logger.warn("dumpForgeModel: cannot hook androidComponents of ${p.path}: ${t}")
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+
+def cap = { String s -> s ? s.substring(0, 1).toUpperCase() + s.substring(1) : s }
+def tryGet = { Closure c -> try { return c.call() } catch (Throwable t) { return null } }
+def fileEntry = { f -> File ff = (f instanceof File) ? f : new File(f.toString()); [path: ff.absolutePath, exists: ff.exists()] }
+
+// names of the source sets contributing to a variant, LOWEST priority first
+// (AGP: main < flavors [last dimension lowest] < multi-flavor < build type < variant)
+def sourceSetNames = { String variantName, String buildType, List<String> flavors ->
+    def names = ['main']
+    names.addAll(flavors.reverse())
+    if (flavors.size() > 1) {
+        names << (flavors[0] + flavors.drop(1).collect { cap(it) }.join(''))
+    }
+    if (buildType) names << buildType
+    if (variantName && variantName != buildType && !names.contains(variantName)) names << variantName
+    names
+}
+
+def variantFlavors = { v -> tryGet { v.productFlavors.collect { it.second.toString() } } ?: [] }
+def variantBuildType = { v -> tryGet { v.buildType?.toString() } }
+
+// DSL source sets -> res dirs, lowest priority first
+def dslResDirs = { p, List<String> ssNames ->
+    def out = []
+    def android = p.extensions.findByName('android')
+    if (android == null) return out
+    ssNames.each { n ->
+        def ss = tryGet { android.sourceSets.findByName(n) }
+        if (ss == null) return
+        def dirs = tryGet { ss.res.srcDirs } ?: tryGet { ss.res.directories.collect { p.file(it) } } ?: []
+        dirs.each { d -> out << (fileEntry(d) + [sourceSet: n]) }
+    }
+    out
+}
+
+def dslManifests = { p, List<String> ssNames ->
+    def out = []
+    def android = p.extensions.findByName('android')
+    if (android == null) return out
+    ssNames.each { n ->
+        def ss = tryGet { android.sourceSets.findByName(n) }
+        if (ss == null) return
+        def f = tryGet { ss.manifest.srcFile }
+        if (f != null) out << (fileEntry(f) + [sourceSet: n])
+    }
+    out
+}
+
+// generated res dirs below build/generated/res that belong to the variant
+def generatedResDirs = { p, String variantName, String buildType, List<String> flavors ->
+    def out = []
+    def base = new File(p.layout.buildDirectory.get().asFile, 'generated/res')
+    if (!base.isDirectory()) return out
+    def flavorName = flavors ? (flavors[0] + flavors.drop(1).collect { cap(it) }.join('')) : ''
+    base.listFiles()?.sort { it.name }?.each { kind ->
+        if (!kind.isDirectory()) return
+        def cands = [new File(kind, variantName)]
+        if (flavorName && buildType) cands << new File(kind, flavorName + '/' + buildType)
+        if (kind.name.toLowerCase().contains(variantName.toLowerCase())) cands << kind
+        cands.findAll { it.isDirectory() }.unique { it.absolutePath }.each { out << (fileEntry(it) + [generated: kind.name]) }
+    }
+    out
+}
+
+// res dirs LOWEST priority first. Preferred source: variant.sources.res.all (highest first -> reversed),
+// tagged with the DSL source set they belong to; fallback: DSL source sets (+ generated dirs first).
+def orderedResDirs = { p, String variantName, String buildType, List<String> flavors, List<String> ssNames, apiLayers ->
+    def dsl = dslResDirs(p, ssNames)
+    if (apiLayers) {
+        def byPath = dsl.collectEntries { [(it.path): it.sourceSet] }
+        def genBase = new File(p.layout.buildDirectory.get().asFile, 'generated').absolutePath + File.separator
+        def out = []
+        apiLayers.reverse().eachWithIndex { layer, int li ->
+            layer.each { d ->
+                out << (d + [sourceSet: byPath[d.path] ?: (d.path.startsWith(genBase) ? 'generated' : 'other'), layer: li])
+            }
+        }
+        return out
+    }
+    generatedResDirs(p, variantName, buildType, flavors).findAll { it.generated != 'pngs' }.collect { it + [sourceSet: 'generated'] } + dsl
+}
+
+// raw variant API view (for reference; ordering is whatever AGP reports)
+def apiResLayers = { v ->
+    tryGet { v.sources.res.all.get().collect { layer -> layer.collect { fileEntry(it.asFile) } } }
+}
+def apiManifests = { v ->
+    tryGet { v.sources.manifests.all.get().collect { fileEntry(it.asFile) } }
+}
+
+// ground truth of merge<Variant>Resources: resource sets in ascending priority
+def mergerXml = { p, String variantName ->
+    def f = new File(p.layout.buildDirectory.get().asFile,
+            "intermediates/incremental/${variantName}/merge${cap(variantName)}Resources/merger.xml")
+    if (!f.isFile()) {
+        // AGP sometimes nests differently; search shallowly
+        def inc = new File(p.layout.buildDirectory.get().asFile, 'intermediates/incremental')
+        f = null
+        if (inc.isDirectory()) inc.eachFileRecurse { x ->
+            if (f == null && x.name == 'merger.xml' && x.parentFile.name == "merge${cap(variantName)}Resources") f = x
+        }
+        if (f == null) return null
+    }
+    def sets = []
+    def text = f.getText('UTF-8')
+    def m = text =~ /<dataSet\b([^>]*)>|<source path="([^"]*)"/
+    def cur = null
+    boolean inMain = false
+    // only the first <merger>'s main dataSets ("<dataSet config=... >"); generated-set variants are flagged
+    while (m.find()) {
+        if (m.group(1) != null) {
+            def attrs = m.group(1)
+            def cfg = (attrs =~ /config="([^"]*)"/)
+            def gen = (attrs =~ /generated-set="([^"]*)"/)
+            def aapt = (attrs =~ /aapt-namespace="([^"]*)"/)
+            cur = [config: cfg.find() ? cfg.group(1) : null, sources: []]
+            if (gen.find()) cur.generatedSet = gen.group(1)
+            if (aapt.find()) cur.aaptNamespace = aapt.group(1)
+            if (cur.config != null && cur.config.endsWith('$Generated')) cur.skip = true else sets << cur
+        } else if (cur != null) {
+            cur.sources << m.group(2)
+        }
+    }
+    [file: f.absolutePath, dataSets: sets]
+}
+
+def manifestPackage = { File f ->
+    try {
+        if (f == null || !f.isFile()) return null
+        def mm = (f.getText('UTF-8') =~ /<manifest\b[^>]*?\bpackage\s*=\s*"([^"]+)"/)
+        return mm.find() ? mm.group(1) : null
+    } catch (Throwable t) { return null }
+}
+
+def dslNamespace = { p -> tryGet { p.extensions.findByName('android')?.namespace?.toString() } }
+
+// ------------------------------------------------------------------ task
+
+def forgeRegister = { p ->
+    p.plugins.withId('com.android.application') {
+        p.tasks.register('dumpForgeModel') { t ->
+            t.group = 'help'
+            t.description = 'Dumps resource/manifest pipeline inputs of one app variant (see dump.init.gradle)'
+            try { t.notCompatibleWithConfigurationCache('reads the project model at execution time') } catch (Throwable ignored) {}
+            t.outputs.upToDateWhen { false }
+            def vn0 = p.findProperty('forgeVariant')?.toString()
+            if (vn0) {
+                // run after the reference tasks when they are part of the same invocation
+                t.mustRunAfter(p.tasks.matching { it.name in ["process${cap(vn0)}Resources".toString(),
+                                                             "process${cap(vn0)}MainManifest".toString(),
+                                                             "process${cap(vn0)}Manifest".toString()] })
+            }
+            t.doLast {
+                String variantName = p.findProperty('forgeVariant')?.toString()
+                if (!variantName) throw new GradleException('dumpForgeModel: -PforgeVariant=<variant> is required')
+                def outProp = p.findProperty('forgeOut')
+                File outFile = outProp ? new File(outProp.toString()) : new File(p.layout.buildDirectory.get().asFile, "forge/${variantName}/model.json")
+                outFile.parentFile.mkdirs()
+                def root = p.rootProject
+
+                def v = forgeVariants[p.path]?.get(variantName)
+                if (v == null) throw new GradleException("dumpForgeModel: variant '${variantName}' not found in ${p.path}; have ${forgeVariants[p.path]?.keySet()}")
+                def android = p.extensions.getByName('android')
+                def ac = p.extensions.getByName('androidComponents')
+                def errors = []
+                def safe = { String what, Closure c -> try { return c.call() } catch (Throwable e) { errors << "${what}: ${e}".toString(); return null } }
+
+                def model = [schema: 1]
+                model.gradleVersion = gradle.gradleVersion
+                model.agpVersion = safe('agpVersion') { ac.pluginVersion.toString() }
+                model.javaHome = System.getProperty('java.home')
+                model.rootDir = root.projectDir.absolutePath
+                model.project = p.path
+                model.projectDir = p.projectDir.absolutePath
+                model.buildDir = p.layout.buildDirectory.get().asFile.absolutePath
+                model.variant = variantName
+                String buildType = variantBuildType(v)
+                List<String> flavors = variantFlavors(v)
+                model.buildType = buildType
+                model.flavors = flavors
+                model.flavorDimensions = tryGet { v.productFlavors.collect { it.first.toString() } } ?: []
+
+                model.namespace = safe('namespace') { v.namespace.get() }
+                model.applicationId = safe('applicationId') { v.applicationId.get() }
+                model.minSdk = safe('minSdk') { tryGet { v.minSdk.apiLevel } ?: v.minSdkVersion.apiLevel }
+                model.targetSdk = safe('targetSdk') { tryGet { v.targetSdk.apiLevel } ?: v.targetSdkVersion.apiLevel }
+                model.maxSdk = tryGet { v.maxSdk }
+                model.compileSdk = tryGet { android.compileSdk } ?: tryGet { android.compileSdkVersion?.toString() }
+                model.compileSdkVersion = tryGet { android.compileSdkVersion?.toString() }
+                model.compileSdkExtension = tryGet { android.compileSdkExtension }
+                model.buildToolsVersion = tryGet { android.buildToolsVersion?.toString() }
+                model.bootClasspath = safe('bootClasspath') { ac.sdkComponents.bootClasspath.get().collect { it.asFile.absolutePath } }
+                model.sdkDir = safe('sdkDir') { ac.sdkComponents.sdkDirectory.get().asFile.absolutePath }
+                def out0 = safe('outputs') { v.outputs.find { true } }
+                model.versionCode = safe('versionCode') { out0?.versionCode?.getOrNull() }
+                model.versionName = safe('versionName') { out0?.versionName?.getOrNull() }
+                model.manifestPlaceholders = safe('manifestPlaceholders') { new TreeMap(v.manifestPlaceholders.get().collectEntries { k, val -> [(k.toString()): val?.toString()] }) } ?: [:]
+                def ntr = p.findProperty('android.nonTransitiveRClass')
+                model.nonTransitiveRClass = ntr == null ? true : ntr.toString().toBoolean()
+                model.nonTransitiveRClassSet = ntr != null
+                model.gradleProperties = new TreeMap(p.properties.findAll { k, val -> k.toString().startsWith('android.') && (val instanceof CharSequence || val instanceof Boolean || val instanceof Number) }.collectEntries { k, val -> [(k.toString()): val.toString()] })
+                model.resValues = safe('resValues') {
+                    v.resValues.get().collect { k, rv -> [type: k.type.toString(), name: k.name.toString(), value: rv.value?.toString(), comment: rv.comment] }
+                } ?: []
+                model.buildConfigFields = safe('buildConfigFields') {
+                    def bcf = v.buildConfigFields
+                    bcf == null ? [] : bcf.get().collect { k, f -> [type: f.type.toString(), name: k.toString(), value: f.value?.toString(), comment: f.comment] }
+                } ?: []
+                model.buildFeatures = [
+                        resValues  : tryGet { android.buildFeatures.resValues },
+                        buildConfig: tryGet { android.buildFeatures.buildConfig },
+                        viewBinding: tryGet { android.buildFeatures.viewBinding },
+                        dataBinding: tryGet { android.buildFeatures.dataBinding },
+                        compose    : tryGet { android.buildFeatures.compose },
+                        aidl       : tryGet { android.buildFeatures.aidl },
+                ]
+                // resource configuration filters (DSL: defaultConfig + flavors; new DSL: androidResources.localeFilters)
+                def resConfigs = new LinkedHashSet()
+                tryGet { resConfigs.addAll(android.defaultConfig.resourceConfigurations.collect { it.toString() }) }
+                flavors.each { fl -> tryGet { resConfigs.addAll(android.productFlavors.getByName(fl).resourceConfigurations.collect { it.toString() }) } }
+                model.resourceConfigurations = new ArrayList(resConfigs)
+                model.localeFilters = tryGet { android.androidResources.localeFilters.collect { it.toString() } } ?: []
+                model.androidResources = [
+                        noCompress              : tryGet { v.androidResources.noCompress.get().collect { it.toString() } } ?: tryGet { android.androidResources.noCompress.collect { it.toString() } } ?: [],
+                        aaptAdditionalParameters: tryGet { v.androidResources.aaptAdditionalParameters.get().collect { it.toString() } } ?: tryGet { android.androidResources.additionalParameters.collect { it.toString() } } ?: [],
+                        ignoreAssetsPattern     : tryGet { v.androidResources.ignoreAssetsPatterns.get().collect { it.toString() } } ?: tryGet { android.androidResources.ignoreAssetsPattern?.toString() },
+                        generateLocaleConfig    : tryGet { android.androidResources.generateLocaleConfig },
+                        pseudoLocalesEnabled    : tryGet { v.pseudoLocalesEnabled.get() } ?: tryGet { v.androidResources.pseudoLocalesEnabled.get() },
+                        namespaced              : tryGet { android.androidResources.namespaced },
+                ]
+                model.aaptAdditionalParameters = model.androidResources.aaptAdditionalParameters
+                model.vectorDrawables = [
+                        useSupportLibrary : tryGet { android.defaultConfig.vectorDrawables.useSupportLibrary },
+                        generatedDensities: tryGet { android.defaultConfig.vectorDrawables.generatedDensities?.collect { it.toString() } },
+                ]
+                model.debuggable = tryGet { android.buildTypes.getByName(buildType).debuggable } ?: tryGet { android.buildTypes.getByName(buildType).isDebuggable() }
+
+                // --- own sources, LOWEST priority first
+                def ssNames = sourceSetNames(variantName, buildType, flavors)
+                model.sourceSetOrder = ssNames
+                model.variantApiResLayers = apiResLayers(v)
+                model.appResDirs = orderedResDirs(p, variantName, buildType, flavors, ssNames, model.variantApiResLayers)
+                model.appResDirsNote = 'lowest priority first (= reversed variant.sources.res.all, which AGP reports highest first; generated dirs sit where AGP puts them). Ground truth of what merge<Variant>Resources used: mergerXml.dataSets (ascending priority; dependencies first, then app sets).'
+                model.generatedResDirsOnDisk = generatedResDirs(p, variantName, buildType, flavors)
+                model.appManifests = dslManifests(p, ssNames)
+                model.appManifestsNote = 'lowest priority first: main, flavor(s), build type, variant (higher-priority overlays are merged over main)'
+                model.variantApiManifests = apiManifests(v)
+                model.mergerXml = safe('mergerXml') { mergerXml(p, variantName) }
+                if (model.mergerXml) {
+                    // cross-check: the tail of merger.xml's sources must equal appResDirs
+                    def own = model.appResDirs*.path
+                    def all = model.mergerXml.dataSets.collectMany { it.sources }
+                    model.appResDirsMatchMergerXml = all.size() >= own.size() && all.takeRight(own.size()) == own
+                }
+
+                // --- dependencies carrying android resources / manifests, classpath order
+                def cfgName = variantName + 'RuntimeClasspath'
+                def cfg = p.configurations.getByName(cfgName)
+                model.runtimeClasspathConfiguration = cfgName
+                def artifactType = Attribute.of('artifactType', String)
+                def view = { String type ->
+                    cfg.incoming.artifactView { av ->
+                        av.attributes { it.attribute(artifactType, type) }
+                        av.lenient(true)
+                    }.artifacts
+                }
+                def deps = new LinkedHashMap()   // key -> entry, insertion order = classpath order
+                def order = 0
+                def entryFor = { ra ->
+                    def cid = ra.id.componentIdentifier
+                    def key = cid.displayName
+                    def e = deps[key]
+                    if (e == null) {
+                        e = [id: key]
+                        if (cid instanceof ProjectComponentIdentifier) {
+                            e.kind = 'module'
+                            e.projectPath = cid.projectPath
+                            def bp = tryGet { cid.build.buildPath }
+                            if (bp && bp != ':') e.buildPath = bp
+                        } else if (cid instanceof ModuleComponentIdentifier) {
+                            e.kind = 'aar'
+                            e.group = cid.group; e.module = cid.module; e.version = cid.version
+                        } else {
+                            e.kind = 'other'
+                        }
+                        e.order = order++
+                        e.resolvedVariant = tryGet { ra.variant.displayName }
+                        deps[key] = e
+                    }
+                    e
+                }
+                def viewFailures = [:]
+                def typeOrder = [:]
+                [['android-manifest', 'manifest'], ['android-res', 'res'], ['android-symbol-with-package-name', 'symbols']].each { pair ->
+                    def (String type, String field) = pair
+                    def ac2 = view(type)
+                    def idx = 0
+                    def ids = []
+                    ac2.resolvedArtifacts.get().each { ra ->
+                        def e = entryFor(ra)
+                        if (e.containsKey(field)) {
+                            e[field + 'Extra'] = (e[field + 'Extra'] ?: []) + [ra.file.absolutePath]
+                        } else {
+                            e[field] = ra.file.absolutePath
+                            e[field + 'Exists'] = ra.file.exists()
+                            e[field + 'Index'] = idx++
+                            ids << e.id
+                        }
+                    }
+                    typeOrder[type] = ids
+                    def fails = tryGet { ac2.failures.collect { String.valueOf(it.message).readLines()[0] } }
+                    if (fails) viewFailures[type] = fails
+                }
+                // complete runtime classpath component order (all components, also plain jars) for reference
+                // (artifactType=android-classes-jar is what AGP itself requests for the runtime classpath)
+                model.runtimeClasspathComponents = safe('runtimeClasspathComponents') {
+                    def seen = new LinkedHashSet()
+                    view('android-classes-jar').resolvedArtifacts.get().each { seen << it.id.componentIdentifier.displayName }
+                    new ArrayList(seen)
+                }
+                // re-order deps by full runtime classpath order when available (keeps views consistent)
+                if (model.runtimeClasspathComponents) {
+                    def pos = [:]
+                    model.runtimeClasspathComponents.eachWithIndex { String s, int i -> pos[s] = i }
+                    def sorted = deps.values().sort(false) { a, b ->
+                        (pos.containsKey(a.id) ? pos[a.id] : 1000000 + a.order) <=> (pos.containsKey(b.id) ? pos[b.id] : 1000000 + b.order)
+                    }
+                    model.depsOrderMatchesManifestView = (sorted*.id == deps.values()*.id)
+                    sorted.eachWithIndex { e, int i -> e.order = i; e.classpathIndex = pos[e.id] }
+                    deps = sorted.collectEntries { [(it.id): it] }
+                }
+                model.artifactViewOrder = typeOrder
+                if (viewFailures) model.artifactViewFailures = viewFailures
+
+                deps.values().each { e ->
+                    // namespace: first line of the symbols file, else manifest package, else DSL namespace
+                    def ns = null
+                    if (e.symbols && new File(e.symbols).isFile()) {
+                        ns = tryGet { new File(e.symbols).withReader('UTF-8') { it.readLine() }?.trim() }
+                        e.namespaceSource = 'symbols'
+                    }
+                    if (!ns && e.manifest) { ns = manifestPackage(new File(e.manifest)); e.namespaceSource = 'manifest' }
+                    if (e.kind == 'module' && !e.buildPath) {
+                        def dp = tryGet { root.project(e.projectPath) }
+                        if (dp != null) {
+                            e.projectDir = dp.projectDir.absolutePath
+                            e.buildDir = dp.layout.buildDirectory.get().asFile.absolutePath
+                            e.plugins = ['com.android.library', 'com.android.kotlin.multiplatform.library', 'com.android.application',
+                                         'com.android.dynamic-feature', 'org.jetbrains.kotlin.multiplatform'].findAll { dp.plugins.hasPlugin(it) }
+                            def dns = dslNamespace(dp)
+                            if (dns) e.dslNamespace = dns
+                            if (!ns && dns) { ns = dns; e.namespaceSource = 'dsl' }
+                            // which variant of the library was selected
+                            def lvs = forgeVariants[dp.path] ?: [:]
+                            e.moduleVariants = new ArrayList(lvs.keySet())
+                            def rv = (e.resolvedVariant ?: '').toString()
+                            def sel = lvs.keySet().findAll { rv.startsWith(it + 'RuntimeElements') || rv.startsWith(it + 'ApiElements') || rv.startsWith(it + 'Runtime') }.max { it.length() }
+                            if (sel == null && lvs.size() == 1) sel = lvs.keySet().first()
+                            if (sel == null) sel = lvs.keySet().find { it == variantName } ?: lvs.keySet().find { it == buildType }
+                            e.moduleVariant = sel
+                            def lv = sel ? lvs[sel] : null
+                            if (lv != null) {
+                                def lbt = variantBuildType(lv)
+                                def lfl = variantFlavors(lv)
+                                def lss = sourceSetNames(sel, lbt, lfl)
+                                e.moduleBuildType = lbt
+                                e.moduleFlavors = lfl
+                                e.moduleSourceSetOrder = lss
+                                def lapi = apiResLayers(lv)
+                                e.variantApiManifests = apiManifests(lv)
+                                e.moduleResDirs = orderedResDirs(dp, sel, lbt, lfl, lss, lapi)
+                                e.moduleResDirsSource = lapi ? 'variantApi(reversed)' : 'dsl'
+                                def lman = dslManifests(dp, lss)
+                                if (!lman && e.variantApiManifests) lman = e.variantApiManifests.collect { it + [sourceSet: 'variantApi'] }
+                                e.moduleManifests = lman
+                                e.moduleManifest = lman ? lman[0].path : null
+                                e.moduleResValues = tryGet { lv.resValues.get().collect { k, rv2 -> [type: k.type.toString(), name: k.name.toString(), value: rv2.value?.toString()] } } ?: []
+                                e.moduleManifestPlaceholders = tryGet { new TreeMap(lv.manifestPlaceholders.get().collectEntries { k, val -> [(k.toString()): val?.toString()] }) } ?: [:]
+                                e.moduleMinSdk = tryGet { lv.minSdk.apiLevel }
+                                e.moduleResourcePrefix = tryGet { dp.extensions.findByName('android')?.resourcePrefix }
+                                e.moduleMergerXml = tryGet {
+                                    def bd = dp.layout.buildDirectory.get().asFile
+                                    def f = new File(bd, "intermediates/incremental/${sel}/package${cap(sel)}Resources/merger.xml")
+                                    f.isFile() ? f.absolutePath : null
+                                }
+                            }
+                        }
+                    }
+                    e.namespace = ns
+                }
+                model.deps = new ArrayList(deps.values())
+                if (errors) model.errors = errors
+                outFile.setText(JsonOutput.prettyPrint(JsonOutput.toJson(model)) + '\n', 'UTF-8')
+                println "dumpForgeModel: wrote ${outFile} (${model.deps.size()} deps, errors=${errors.size()})"
+            }
+        }
+    }
+}
+
+gradle.allprojects { p ->
+    forgeHook(p)
+    forgeRegister(p)
+}

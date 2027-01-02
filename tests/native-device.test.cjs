@@ -142,7 +142,7 @@ test('deploy trusts only the build artifact, stops the selected package and chec
   const {call,env,actions,apk,join}=fixture(t)
   const run=()=>call('execute',{action:'run',serial:'phone',apk:'/evil.apk',package:'other.pkg'})
   assert.equal(run().ok,true)
-  assert.deepEqual(actions().filter(a=>a[3]!=='cat'),[
+  assert.deepEqual(actions().filter(a=>!a[3].startsWith('u=$(')),[
     ['-s','phone','install','-r',apk],
     ['-s','phone','shell','am','start','-W','-n','org.example/.MainActivity']
   ])
@@ -182,95 +182,6 @@ test('only named, installed virtual devices may launch and immediate failures ar
   assert.match(start('-wipe-data').log,/Invalid AVD/)
   assert.match(start('Unknown').log,/Unknown Android/)
   assert.match(start('Phone_API_35').log,/exited/)
-})
-
-async function expectDebug(call, pattern) {
-  let state
-  for(let i=0;i<120;i++){
-    state=call('debug',{command:''})
-    if(pattern.test(state.log))return state
-    if(!state.active)break
-    await delay(50)
-  }
-  assert.fail('Missing '+pattern+' in '+JSON.stringify(state))
-}
-
-test('streaming JDWP, strict debugger commands and cleanup of only owned forwards',async t=>{
-  const {call,join,env,actions,executable}=fixture(t)
-  env.MAPPING=join('mapping')
-  env.PORT='41417'
-  const debug=()=>call('execute',{action:'debug',serial:'phone'})
-  assert.match(debug().log,/JDB not found/)
-  executable('jdb', "console.log('Connected'); process.stdin.on('data',chunk=>{console.log('sent '+chunk); if(chunk.toString().trim()==='exit') process.exit(0)})")
-  env.JDWP='1234'
-  assert.equal(debug().ok,false)
-  assert.equal(actions().filter(a=>a[2]==='forward').length,0)
-  env.JDWP='123'
-  env.STREAM='yes'
-  env.EXISTING='yes'
-  try {
-    let answer=debug()
-    assert.equal(answer.ok,true,answer.log)
-    assert.match(answer.log,/Existing JDWP/)
-    assert.ok((await expectDebug(call,/Connected/)).active)
-    for(const command of ['threads\nexit','stop at A:0','stop at A:3\ncont','eval 1+1','locals; quit']) {
-      assert.ok(call('debug',{command}).error)
-    }
-    call('debug',{command:'threads'})
-    await expectDebug(call,/sent threads/)
-    assert.equal(call('debug',{command:'exit'}).active,false)
-    assert.equal(actions().filter(a=>a[3]==='--remove').length,0)
-    delete env.EXISTING
-    delete env.STREAM
-    answer=debug()
-    assert.equal(answer.ok,true,answer.log)
-    assert.equal(fs.existsSync(env.MAPPING),true)
-    assert.ok(call('close').ok)
-    assert.equal(fs.existsSync(env.MAPPING),false)
-    assert.deepEqual(actions().at(-1),['-s','phone','forward','--remove','tcp:41417'])
-    assert.equal(call('debug',{command:''}).active,false)
-  } finally {call('close')}
-})
-
-test('live JDK debugger sees a breakpoint, locals and step through separate worker requests', async t=>{
-  const {env,call,join}=fixture(t)
-  if(['javac','java','jdb'].some(tool=>spawnSync(tool,['-version']).error))return t.skip('JDK unavailable')
-  const src=join('Probe.java')
-  fs.writeFileSync(src,[
-    'class Probe {',
-    '  public static void main(String[] args) throws Exception {',
-    '    int n = 0;',
-    '    while (true) {',
-    '      Thread.sleep(100);',
-    '      n++;',
-    '    }',
-    '  }',
-    '}'].join('\n'))
-  const compiled=spawnSync('javac',['-g',src])
-  assert.equal(compiled.status,0,compiled.stderr.toString())
-  const vm=spawn('java',['-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:0','-cp',env.HOME,'Probe'])
-  try {
-    const [line]=await once(vm.stdout,'data',{signal:AbortSignal.timeout(10000)})
-    env.PORT=line.toString().trim().split(' ').at(-1)
-    env.MAPPING=join('forward')
-    env.PATH+=path.delimiter+process.env.PATH
-    const start=call('execute',{action:'debug',serial:'phone'})
-    assert.equal(start.ok,true,start.log)
-    await expectDebug(call,/Initializing jdb/)
-    const debug=command=>call('debug',{command})
-    debug('stop at Probe:6')
-    await expectDebug(call,/Breakpoint hit/)
-    debug('locals')
-    await expectDebug(call,/n = \d+/)
-    debug('next')
-    await expectDebug(call,/Step completed/)
-    debug('cont')
-    assert.equal(debug('exit').active,false)
-    assert.equal(fs.existsSync(env.MAPPING),false)
-  } finally {
-    vm.kill()
-    call('close')
-  }
 })
 
 test('router refresh finds newly added standalone Mac ADB and an emulator in another SDK',t=>{
@@ -314,45 +225,4 @@ test('router refresh finds newly added standalone Mac ADB and an emulator in ano
     assert.deepEqual(current.errors,[])
   }
   assert.ok(events().every(row=>row.args.join(' ')==='devices -l'))
-})
-
-test('unexpected guest debugger disconnect preserves a port reassigned to another PID',async t=>{
-  const {join,env,executable,call,events,actions}=fixture(t)
-  fs.mkdirSync(join('guest'))
-  const sock=net.createServer()
-  sock.listen(join('guest/guest-adb.sock'))
-  await once(sock,'listening')
-  t.after(()=>sock.close())
-  env.PHONES='127.0.0.1:15555 device'
-  env.PORT='41419'
-  env.MAPPING=join('forward')
-  executable('jdb', "process.stdin.once('data',()=>process.exit(1))")
-  try {
-    const start=call('execute',{action:'debug',serial:'@studio'})
-    assert.equal(start.ok,true,start.log)
-    fs.writeFileSync(env.MAPPING+'.rebound','')
-    call('debug',{command:'threads'})
-    for (let i=0;i<100 && call('debug',{command:''}).active;i++) await delay(50)
-    assert.equal(call('debug',{command:''}).active,false)
-    assert.ok(call('close').ok)
-    assert.equal(actions().filter(args=>args[3]==='--list').length,2)
-    assert.ok(!actions().some(args=>args[3]==='--remove'))
-    for (const event of events()) {
-      assert.equal(event.socket,'localfilesystem:./guest-adb.sock')
-      assert.equal(event.cwd,fs.realpathSync(join('guest')))
-    }
-  } finally {call('close')}
-})
-
-test('failed JDB startup releases its new forward and reports the launch error',t=>{
-  const {call,join,env,executable}=fixture(t)
-  env.MAPPING=join('forward')
-  env.PORT='57321'
-  executable('jdb', "console.error('JDB startup error'); process.exit(2)")
-  try {
-    const r=call('execute',{action:'debug',serial:'phone'})
-    assert.equal(r.ok,false,r.log)
-    assert.match(r.log,/JDB startup error/)
-    assert.equal(fs.existsSync(env.MAPPING),false)
-  } finally {call('close')}
 })

@@ -38,8 +38,8 @@ Turn on [Apply on save](deploy.md#apply-on-save) to repeat this after each save.
 Use **Devices → View screen** to [control the display](mirror-ui.md).
 ![Android 9 guest showing the new caption after Apply](images/android-live.png)
 
-Choose **Debug** to attach JDB to a debuggable Java app. The Debug panel
-queues commands in order and polls less often when hidden.
+Choose **Debug** to run the app under the built-in [debugger](debugger.md).
+It works for Kotlin and Java and uses no memory or CPU until the app pauses.
 
 Open **Profiler** after running the app or enter a running app's package
 and press Enter. **Pause** stops sampling. Closing or hiding the panel stops
