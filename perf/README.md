@@ -1,5 +1,268 @@
 # Native performance
 
+## v0.4.0
+
+### Full project reads on Linux
+
+The [`fd24374` integration build](https://github.com/mohakchakraborty2004/bloodroid-studio/tree/fd243743283d5e4755468c7a7f56dbd138b48b33)
+read all modules in the three snapshots below. The table shows the median
+wall time and the median of the worker's peak resident memory over nine
+fresh processes after one warm-up per project. Each request returned the
+full model with `ok: true` and `cached: false`. These measurements cover
+reading project files only. They exclude Electron startup, dependency
+downloads, compilation and running the app.
+
+| Project and input revision | Modules | 4 vCPU, ms | Peak MiB | 2 vCPU, ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [AntennaPod](https://github.com/AntennaPod/AntennaPod/tree/6ab1c20ccdea02c196f4aa0b65af4cf9487e52f0) | 38 | 22.175 | 4.520 | 21.908 | 4.457 |
+| [Now in Android](https://github.com/android/nowinandroid/tree/2982e63cb691ad49cd009aab43dc206fee6699c2) | 36 | 23.623 | 3.824 | 23.293 | 3.824 |
+| [Thunderbird](https://github.com/thunderbird/thunderbird-android/tree/fb74f0127de26d34b8ce0ea5897ed500ec32c389) | 154 | 117.663 | 7.449 | 117.285 | 7.449 |
+
+Both profiles used the same Ubuntu 24.04 x86-64 VM with AMD EPYC 9V74
+vCPUs. The four-CPU scope had no additional memory cap. The constrained
+scope used CPUs 0 and 1, 4 GiB RAM and no swap. OS file caches stayed
+warm. The measured runs alternated order with a reference worker whose
+model output differed. Differences between the two profiles on this one
+host are too small to infer a hardware advantage.
+
+A second set of nine uncached reads after warm-up produced the following
+medians, in the same project order. On four CPUs they were 22.133,
+23.538 and 117.658 ms. On two CPUs they were 22.027, 23.362 and
+117.006 ms. The READMEs use the four-CPU column of the table above.
+
+### Repeat a full read
+
+Use the [Linux build instructions](../docs/electron.md) at the revision
+above with Anomaly Blood v0.0.30. The tested `build/model` SHA-256 was
+`eda01fa96473cdeba2fd192489272115a9a9b7956dd8892ae49b3d0cfab4434f`.
+Record your own digest with `sha256sum build/model`. Use a fresh copy of
+each linked project without `gradlew`, `gradlew.bat` or the JAR and
+properties in `gradle/wrapper/`. Leave the build scripts intact.
+
+Save the following as `read-model.py` outside the checkout. Run it from
+the Studio repository root with Python 3 and GNU time. This repeats the
+candidate side of the experiment. The timer includes launching GNU time,
+worker startup, pipe I/O and exit. Setup and JSON validation are outside
+the timed region.
+
+```python
+import json, os, statistics, subprocess, sys, tempfile, time
+from pathlib import Path
+
+project = Path(sys.argv[1]).resolve(strict=True)
+app = Path.cwd()
+samples = []
+with tempfile.TemporaryDirectory() as base:
+    root = Path(base)
+    for name in ("home", "tmp", "tools/bin"):
+        (root / name).mkdir(parents=True)
+    for trial in range(10):
+        for kind in ("data", "session"):
+            (root / kind / str(trial)).mkdir(mode=0o700, parents=True)
+        env = dict(PATH="/usr/bin:/bin", LANG="en_US.UTF-8", HOME=root / "home",
+                   JAVA_HOME=root / "tools", TMPDIR=root / "tmp", BS_OS="linux",
+                   BS_ARCH="x64", BS_APP=app, BS_BIN=app / "build", BS_KEY="window",
+                   BS_PROJECT=project, BS_SESSION=root / "session" / str(trial),
+                   BS_DATA=root / "data" / str(trial))
+        cmd = ["/usr/bin/time", "-f", "%M", "-o", root / "rss",
+               app / "build/model", "read"]
+        start = time.perf_counter_ns()
+        run = subprocess.run(cmd, cwd=root, env=env, capture_output=True,
+                             input=b'{"full":true}', timeout=25, check=True)
+        ms = (time.perf_counter_ns() - start) / 1e6
+        model = json.loads(run.stdout)
+        assert model["ok"] and not model["cached"] and model["state"] == "native"
+        if trial:
+            samples.append((ms, int((root / "rss").read_text()) / 1024))
+print(len(model["modules"]), "modules", samples)
+print("Medians (ms, MiB)", *[statistics.median(col) for col in zip(*samples)])
+```
+
+On a systemd host with cgroup v2 and delegated CPU and memory controls,
+substitute your script and project paths and repeat for each snapshot.
+
+```sh
+python3 /path/to/read-model.py /path/to/AntennaPod
+systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 -p AllowedCPUs=0,1 \
+  taskset -c 0,1 python3 /path/to/read-model.py /path/to/AntennaPod
+```
+
+### Opening AntennaPod in the desktop app
+
+In a separate headless Electron check at the same revision, the timer
+started before creating the systemd scope and stopped when the editor
+reported **Ready**. Each launch used a fresh copy of the AntennaPod
+snapshot, a clean home, profile and Studio data directory, JDK 21 and
+Android platform 36. No build ran. The harness attached through the
+Chromium debugging protocol and disabled the sandbox in its isolated
+test environment. Keep the sandbox enabled for normal use.
+
+| Linux scope | Open times, ms | Idle PSS, KiB |
+| --- | ---: | ---: |
+| 4 vCPU, 7 GiB | 731, 735 | 260,572 and 261,535 |
+| 2 vCPU, 4 GiB, no swap | 847, 867 | 259,823 and 259,404 |
+
+After 20 seconds to settle, the harness took ten one-second readings.
+The median anonymous plus shared memory in the cgroup was 171 MiB in
+each run. That excludes file-backed pages. After 30 seconds it summed `Pss` from
+`/proc/<pid>/smaps_rollup` for the scope's processes. This includes
+each process's proportional share of shared pages. The two samples per
+profile describe a development build with warm OS caches. They do not
+establish packaged startup performance or a minimum RAM requirement.
+
+### First source index
+
+The same Linux host ran seven rounds per project and profile after one
+warm-up, alternating execution order with saved 0.3.2 workers. Both
+workers returned matching results after normalizing temporary paths,
+identifiers and timing fields. The table reports median wall time in ms.
+
+| Project | 4 vCPU, 0.3.2 | 4 vCPU, fd24374 | 2 vCPU, 0.3.2 | 2 vCPU, fd24374 |
+| --- | ---: | ---: | ---: | ---: |
+| AntennaPod | 330.2 | 156.6 | 330.1 | 156.3 |
+| Thunderbird | 1,316.1 | 660.0 | 1,317.9 | 662.1 |
+
+For each first index, start with empty `BS_SESSION` and `BS_DATA`
+directories and the same project copies as for full reads. The harness
+used JDK 21, the Android SDK and `BS_KEY=perf`. Send `{}` to
+`build/analysis index` from the repository root. While the JSON response
+has `pending` set, repeat that request with the same directories.
+Sum the wall times of **all** processes in a round, including startup
+and pipe I/O, then take the median across rounds. The candidate needed
+one request for AntennaPod and three for Thunderbird. The OS file cache
+was warm. The bundled [analysis harness](bench.cjs) uses a smaller fixture.
+
+### Kotlin edits
+
+On the two-CPU profile, a six-module fixture warmed up with one full
+build per worker. Six alternating pairs of edits to a method body in
+`MainActivity.kt` rebuilt just the app. Median wall time was 3,838.5 ms
+at `fd24374` and 3,853.5 ms at `f285298`. The largest observed sum of
+process RSS during those edits was 228 MiB and 336 MiB respectively.
+Sampling every 25 ms covered the builder and its tools, excluded Studio
+and could count shared pages more than once. The small time difference
+does not establish a consistent speedup.
+
+The run used JDK 17, platform 35, Build Tools 36.0.0, Kotlin 2.1.21 and
+R8 8.7.18. The paired runner was local to the test host. For a related
+reproducible workload, configure the [graph APK environment](../tests/README.md)
+and run the [graph harness](forge/graph.cjs) on its bundled fixture.
+It includes several edit types and uses a different project.
+
+```sh
+node perf/forge/graph.cjs "$(mktemp -d)" 6
+```
+
+### AntennaPod release build
+
+One traced session on four vCPUs with a 7 GiB limit built a signed
+`playRelease` APK, then an Android App Bundle using the same project
+state. **Each row is one observation.** The APK needed an R8 retry.
+Both outputs passed signature verification.
+
+| Output | Wall seconds | CPU seconds | Peak anon + shmem, MiB | Peak sampled PSS, MiB | Studio bytes | Gradle reference bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| APK | 311.7 | 482.4 | 1,380 | 1,547.5 | 9,739,673 | 9,752,555 |
+| AAB | 170.2 | 242.9 | 1,345 | 1,513.8 | 12,132,072 | 12,357,772 |
+
+Use the AntennaPod revision above without build outputs, JDK 21,
+platform 36 and Build Tools 36.0.0. Configure a disposable test key
+using the [signing guide](../docs/release-builds.md). Prepopulate
+Maven, AAR and manifest merger caches and allow network access. Select
+`playRelease`, then choose **Build** and **Build App Bundle** in sequence.
+Time each action through completion. The test sampled anonymous and
+shared memory for the entire Studio cgroup every 150 ms. It sampled
+proportional set size every second and at new memory peaks. File-backed
+pages contribute to PSS. Neither metric sets a hardware requirement.
+
+No Gradle launch was observed during the traced APK and bundle builds.
+Studio used Android build tools and skipped `lintVital`. This run did
+not test NDK compilation. The reference used a different SDK platform
+(37 versus 36). The bundle was 1.826% smaller than the reference,
+outside the [comparison tool's](forge/release-compare.cjs) default 1%
+tolerance. These results do not establish equivalent artifacts.
+
+
+### Short requests and regressions
+
+A separate Linux check timed one short request to each of the 19 workers
+on both profiles. It alternated the candidate and a saved reference,
+discarded one warm-up per worker and took 15 samples per side. Each run
+used empty session and data directories, a project containing only
+`Example.java` with `class Example {}`, no SDK or JDK and a disabled adb.
+The candidate's median wall time was higher for 16 of 19 workers and
+median peak RSS was higher for 18 of 19 on **each** profile. For example,
+`workspace info` with `{}` on four CPUs took 1.154 ms and 2,016 KiB,
+compared with 1.119 ms and 1,680 KiB for the reference.
+
+These probes include startup and some error paths. Several responses
+differed and the tester used a separate reference binary. The totals
+describe these samples only. They cannot predict a full build or an
+interactive session.
+
+### Other workloads
+
+The following repository harnesses use different fixtures and sampling
+rules from the project reads above.
+
+
+#### Analysis worker
+
+Use the [Linux source build instructions](../docs/electron.md). From the root
+of the same checkout, build the analysis worker and run the bundled fixture.
+
+```sh
+sh packaging/toolchain.sh
+sh build.sh analysis
+sha256sum build/analysis
+RUNS=31 node perf/bench.cjs build/analysis
+```
+
+The [harness](bench.cjs) creates temporary files. Each request starts a fresh
+process and includes pipe I/O and exit. After three warmups per workload it
+reports 31 samples in milliseconds, their median and nearest-rank p95. The
+first index clears both session and persisted index state. The cached index
+reuses it. The harness checks each workload and requires byte-identical
+responses across rounds. Keep the JSON, worker digest and
+`build/toolchain.txt` together when comparing runs.
+
+#### Java starter
+
+Use Linux x86-64, Node 22.12+, GNU time, JDK 17 and the Android tools.
+For the Ubuntu 24.04 starter, use the API 23 platform, Debian build tools
+(including `dx`), `aapt`, `apksigner` and `zipalign`. Start in the repository
+root with [the native workers built](../docs/electron.md). Use a disposable
+home so no personal signing keys or caches enter the test.
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  export HOME="$scratch" JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+  export ANDROID_HOME=/usr/lib/android-sdk
+  export PATH="$JAVA_HOME/bin:$ANDROID_HOME/build-tools/debian:$PATH"
+  export BS_APP="$PWD"
+  printf '{"root":"%s/Orbit","name":"Orbit","package":"com.example.orbit","language":"java"}\n' "$scratch" |
+    build/builder create
+  RUNS=11 node perf/model.cjs "$scratch/Orbit"
+  RUNS=3 node perf/builds.cjs build/builder "$scratch/Orbit"
+)
+```
+
+[The reader benchmark](model.cjs) times a full read with a fresh data
+directory and then a cached summary request in each round. It checks the
+cache flags and reports median wall times and the highest first-read RSS.
+OS caches remain warm. The two requests return different amounts of data.
+
+[The APK benchmark](builds.cjs) checks the Orbit source hash, copies the
+project and builds it three times per trial. The first step removes
+`app/build` but retains the worker data directory across trials. The second
+changes “Focus timer” to “Focus clock” and requires a DEX cache hit. The
+last requires an APK cache hit. Outside the timer, the script checks the
+signature, alignment, package ID and text in all nine APKs. Signing key
+creation can affect the first trial.
+
 ## Orbit on Linux
 
 The 0.2.0 Linux package opened the Java editor in **252 ms warm** and used **252 MiB idle PSS**. The three warm starts took 507, 252 and 246 ms. All three are included. Compared with 0.1.0, warm startup and idle memory improved, while cold startup, installed size and the resource index regressed. Idle CPU rose by 0.167 percentage points of one core, about 20 ms extra CPU time over 12 seconds.

@@ -1,8 +1,9 @@
 # Build variants, release APKs and App Bundles, without Gradle
 
-Studio builds any variant of an app the [module graph](module-builds.md)
-covers: a release APK or an App Bundle, shrunk by R8, signed with the
-project's own key and written where Gradle would write it.
+Choose a variant from the [project model](project-model.md) to build a
+release APK or App Bundle. The [module graph](module-builds.md) can apply
+R8 when shrinking is enabled and sign when a key is configured. Check
+the [limits](#unsupported-release-builds) before distributing an artifact.
 
 ## Choosing a variant
 
@@ -44,8 +45,8 @@ them the build stops with the reason.
 With `minifyEnabled`, R8 runs once over the whole app. It is the R8 inside
 the Android Gradle plugin version the project names, downloaded from
 Google's Maven repository and verified by the [dependency
-resolver](dependencies.md), so the result matches the project's Gradle
-build. It runs in full mode unless `gradle.properties` has
+resolver](dependencies.md). Compare the output with the project's Gradle
+build before relying on it for distribution. It runs in full mode unless `gradle.properties` has
 `android.enableR8.fullMode=false`. Its rules are:
 
 - `proguardFiles`, with the plugin's own default files
@@ -165,22 +166,24 @@ To compare a native build with Gradle, build the same variant with the same
 test key and use `perf/forge/release-compare.cjs`. It compares the package,
 DEX files, class and method counts, and resources. ZIP alignment can make
 up a large fraction of a small APK that contains uncompressed native libraries.
-In bundles, Studio omits paths to the original resource files.
+In bundles, Studio omits paths to the original resource files. See the
+[measured AntennaPod APK and bundle differences](../perf/README.md#antennapod-release-build)
+for an example where the bundle size fell outside the default tolerance.
 
 ![AntennaPod's release build, made without Gradle, on Android 15](images/release-antennapod.png)
 
 ## Unsupported release builds
 
-The [limits of the module graph](module-builds.md) hold for every variant.
-For unsupported features such as kapt in the module graph or data binding,
-Studio names the module and stops before publishing an APK or App Bundle.
+The [limits of the module graph](module-builds.md) apply to every variant.
+With unsupported features such as kapt in the graph or data binding, Studio
+stops before publishing an APK or App Bundle. Run the project's own Gradle
+build outside Studio when these features are required.
 
 Gradle's `assembleRelease` runs `lintVital`. Studio skips this lint check
 and mentions it in the build log.
 
 `splits`, dynamic feature modules, asset packs, `generateLocaleConfig`,
-pseudo locales and the `optimization { }` block also go to Gradle, with the
-reason in the log.
+pseudo locales and the `optimization { }` block are also unsupported. Check the reason in the log.
 
 ## Checks
 

@@ -1,5 +1,82 @@
 # Bloodroid Studio verification
 
+## 0.4.0
+
+See the [support matrix](support.md), [test prerequisites](../tests/README.md)
+and [reproducible measurements](../perf/README.md#v040). The package sizes,
+checksums and test counts below apply only to the releases named.
+
+### Linux integration checks
+
+[Integration #74](https://github.com/mohakchakraborty2004/bloodroid-studio/pull/74)
+records 19 workers built, 157 native tests passed and 414 distinct Node
+tests passed at `fd24374`, including one separate Gradle reference check.
+The only difference at `3dd2dc8` was the CI workflow. See the
+[release build measurements](../perf/README.md#antennapod-release-build)
+for the scope of the AntennaPod trace.
+
+### Linux package checks
+
+At [`a4e4ff8`](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53281103778),
+the Ubuntu, Debian 12 and 13 and Fedora 43 package jobs passed. The macOS
+and cross-build jobs in that run were cancelled. The results below
+identify earlier builds separately.
+
+[Package CI at `308564b`](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53236243647)
+tested development packages on x86-64. The Debian package passed fresh
+installation and upgrade from 0.3.2 on Ubuntu 24.04, Debian 12 and Debian
+13. Studio reopened a sample project and read its saved Logcat filter
+after the upgrade. Fedora 43 covered a fresh RPM installation. Debian 12
+also exercised the portable tar archive. The checks opened the editor,
+saved an edit and verified the signed, aligned APK and changed DEX.
+The Debian and Fedora tests used isolated distribution roots with a
+virtual display.
+
+### macOS package checks
+
+The macOS 15.8.3 jobs at `308564b` tested development packages on
+[Apple Silicon](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53236243647/job/164861678860)
+and [Intel](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53236243647/job/164861678844).
+Both passed strict code signature checks, preserved a sample project and
+saved Logcat filter during a simulated 0.3.2 upgrade, and completed three
+fresh launches, editor saves, signed APK builds and clean exits. The
+checks verified APK alignment and the edited DEX. The Intel runner logged
+GPU initialization errors. macOS 13 was untested.
+
+**Gatekeeper rejected both ad hoc bundles** with assessments enabled
+(`spctl` exit 3). The app lacks Apple notarization. CI launch tests do
+not establish that macOS will open an app downloaded in a browser.
+
+A [later macOS check at `ef55151`](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53239205482)
+also exercised debugger timeouts and early wakeups in a separate test
+program, and tested the packaged debugger against a live JVM. Gatekeeper
+still rejected both apps.
+
+### Experimental Windows checks
+
+[Windows Server 2025 x64 at `53493a9`](https://github.com/mohakchakraborty2004/bloodroid-studio/actions/runs/53290997447/job/165035362689)
+tested 11 workers and an extracted experimental ZIP. The checks selected
+local SDK and JDK folders, saved an edit and verified signed Java and
+Kotlin APKs. They also covered a Kotlin app with a local JVM library,
+a cached rebuild, diagnostics and the ConPTY terminal. No physical phone
+was required. See the [Windows probe and limits](../packaging/windows/README.md).
+
+After one primer, three clean profiles took 448, 393 and 389 ms to
+reach the project title (median 393 ms). The ZIP occupied 166,335,250
+bytes and extracted to 382,002,003 bytes. These numbers describe that
+CI build only. A fresh profile can still use the OS file cache.
+
+### Native test runs
+
+With two CPU cores and a 4 GiB memory limit, the
+[`2dd4786` integration build](https://github.com/mohakchakraborty2004/bloodroid-studio/tree/2dd47862c15ab9a060c561b1a1bc07e66183355f)
+matched all 110 individual outcomes in the Gradle XML reports. All 69
+AntennaPod and 41 Now in Android tests passed. Lint matched all three
+findings by location in Now in Android’s `:core:data` and found none in
+AntennaPod’s `:net:common`. Linux process traces (`execve` and `execveat`)
+showed no Gradle or wrapper launches during those seven module test runs
+and two lint runs. See the [module list and reference checks](tests.md#checks).
+
 ## 0.3.2
 
 The packaged source is [842b175](https://github.com/mohakchakraborty2004/bloodroid-studio/tree/842b1751dd5667eb93a59111c715a7027095c11d), which is main at f285298 with the version set. Everything below was run on 2027-01-01 on one shared Ubuntu 24.04 VM (four AMD EPYC 9V74 vCPUs, 31.3 GiB RAM).
